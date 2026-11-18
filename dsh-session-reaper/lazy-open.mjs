@@ -161,6 +161,8 @@ export function installLazyOpen({ ctx, cfg, pool, handleForFile, record, guard }
   }
   if (!backend || backend.name !== 'session-persistence-jsonl') return null;
   if (typeof backend.decodeStoredLog !== 'function' || typeof backend.readStoredLog !== 'function') return null;
+  // Restoring the raw decoder must not retain a proxy bound to the disposed plugin context.
+  backend = backend[Symbol.for('cordis.original')] ?? backend;
 
   const slot = backend[SLOT] ?? { original: backend.decodeStoredLog };
   backend[SLOT] = slot;

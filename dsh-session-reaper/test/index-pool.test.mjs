@@ -5,12 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import zlib from 'node:zlib';
-import { createLogIndexPool } from '../index-pool.mjs';
-import { clearHydration, lazyEvent, substituteLog } from '../lazy.mjs';
+import { createLogIndexPool as makePool, createRetiredIndexCache } from '../index-pool.mjs';
+const retired = createRetiredIndexCache();
+const createLogIndexPool = options => makePool({ ...options, retiredCache: retired });
+import { clearHydration, hydrationStats, lazyEvent, substituteLog } from '../lazy.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-index-pool-test-'));
 test.after(() => {
   clearHydration();
+  for (const entry of retired.entries.values()) entry.index.close(false);
+  retired.entries.clear();
   assert.equal(path.dirname(root), os.tmpdir());
   assert.ok(path.basename(root).startsWith('dsh-index-pool-test-'));
   fs.rmSync(root, { recursive: true, force: true });
@@ -92,6 +96,7 @@ test('close releases every warm table but residual lazy views remain readable', 
   assert.equal(pool.stats().entries, 0);
   assert.equal(pool.stats().bytes, 0);
   assert.equal(pool.stats().coldOnly, true);
+  assert.equal(hydrationStats().cached, 0, 'disposed views cannot repopulate their generation payload cache');
   clearHydration();
 });
 

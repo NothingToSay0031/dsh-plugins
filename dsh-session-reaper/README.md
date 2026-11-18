@@ -8,7 +8,7 @@ DSH 宿主会把整个会话日志解析后常驻内存，其中工具结果（`
 2. **按需回读历史载荷**：把较早事件的载荷留在磁盘上，内存中只保留轻量视图；某条载荷第一次被读取时，才从磁盘上的会话日志（zstd 压缩）解压读回。
 3. **内存压力下释放缓存**：堆占用超过阈值时，驱逐宿主可复用的会话缓存并强制垃圾回收。
 
-它缓解历史载荷常驻带来的堆压力，但不承诺任意会话规模下永不 OOM。
+它缓解历史载荷常驻带来的堆压力，但不承诺任意会话规模下永不 OOM。代码默认关闭 `lazyOpen`，随包 patch 则显式开启；安装时应注意已有 profile 的覆盖配置。
 
 ## 工作原理
 
@@ -34,7 +34,7 @@ DSH 宿主会把整个会话日志解析后常驻内存，其中工具结果（`
 
 - 视图的键集与宿主信封校验完全一致（`type/seq/time/data/surfaceOp/sourceEventSeqs/ignorable`）：`seq` 常驻，其余键第一次被读取时才解压对应 zstd 帧；
 - **词汇表守卫**：回读时按宿主自己的 `KNOWN_SESSION_EVENT_TYPES` 拒绝「未知且非 `ignorable`」的事件类型，并复用宿主的 `adoptSessionEvent` 做逐事件准入——与 eager 解码的 fail-closed 拒绝一致。该词汇集在首次解码时从宿主模块运行时解析（调用栈锚点 + `createRequire`），**不是硬编码副本**；解析不到时整个懒路径回退 eager，绝不提供无法校验的视图。
-- 回读走与打开后回收同一个有界 LRU（`hydrationCacheSize` / `hydrationCacheMB`），字节记账用 **O(1) 可证上界**（44×行字符数+64：对象节点 ≤L/2、键/字符串计数与字符总量各 ≤L、其余标量 ≤L，代入完整遍历规则即得），只高估不低估，字节预算仍是真实上界；代价是中载荷的 LRU 容纳条数变保守。曾试 reviver 精确累加，反而失去 `JSON.parse` 快路径、比独立遍历更慢。Session 构造期的校验与折叠仍会逐条读一遍载荷，但读过的随即被驱逐，**常驻内存不再跟随日志大小**；超过单条上限的载荷用一个单槽缓存复用同一次解析，避免每个 getter 重复解析。
+- 回读走与打开后回收同一个有界 LRU（`hydrationCacheSize` / `hydrationCacheMB`），字节记账用 **O(1) 可证上界**（44×行字符数+64：对象节点 ≤L/2、键/字符串计数与字符总量各 ≤L、其余标量 ≤L，代入完整遍历规则即得），只高估不低估，字节预算仍是真实上界；代价是中载荷的 LRU 容纳条数变保守。曾试 reviver 精确累加，反而失去 `JSON.parse` 快路径、比独立遍历更慢。Session 构造期的校验与折叠仍会逐条读一遍载荷，但读过的随即被驱逐，**常驻内存不再跟随日志大小**；超过单条上限的载荷仍可读取，但不保留额外缓存槽，连续 getter 可能重复解析。
 - 打开时视图与打开后回收共享同一个 handle owner，巡检 tick 会**直接跳过**这些视图（在读 `type` 之前判定），不再为了决定跳过而把整段载荷水合一遍。
 - 继承截断点（`inheritedEventCount`）从扫描时记录的 `session/end-seed` 标记推导：取最后一个 `inherited: true` 标记的 seq，与格式编解码器的规则一致。
 
@@ -59,17 +59,11 @@ DSH 宿主会把整个会话日志解析后常驻内存，其中工具结果（`
 
 ## 安装与启用
 
-在 profile 的 `package.json` 里加依赖并挂进 `dsh.profile.bundles`：
+0.8.6 是独立插件更新，适配当前 Desktop 2.0.23-next / DSH 0.2.2-rc.3，不需要修改 ASAR、升级核心或启用诊断插件。通过现有插件安装入口安装 `.tgz` 包；`plugin_manager` 对应操作为 `action: "install_bundle"`，`target` 为安装包的绝对路径。安装会更新目标 profile 的插件依赖；本离线产物本身不执行安装或重启。
 
-```json
-"dependencies": { "@local/dsh-session-reaper": "link:<本插件目录的绝对路径>" }
-```
+插件从运行中的 `DSH_INSTALL_DIR` 定位 Session，并校验其版本和实现文件 SHA-256。当前核心没有 residency symbol 时，插件仅对已核验的 Session 实现替换事件并清除内部快照缓存，不修改 Session 原型或核心文件；版本或字节不匹配时停止此项替换并报告 `residency-api-required`。已被调用方持有的旧快照保持不变。
 
-```json
-"dsh": { "profile": { "bundles": ["@local/dsh-session-reaper"] } }
-```
-
-插件自带的 `cordis.patch.yml` 会插入配置行。在 profile 的 `cordis.patch.yml` 里可以覆盖：
+插件自带的 `cordis.patch.yml` 会插入原有 `local-session-reaper` 配置行，无需手工编辑核心或 profile 文件。已有 profile 覆盖配置仍需以实际安装结果为准；配置行的格式为：
 
 ```yaml
 - id: local-session-reaper
@@ -135,10 +129,11 @@ DSH 宿主会把整个会话日志解析后常驻内存，其中工具结果（`
 
 - 磁盘日志只读，任何情况下不写 `session-*.jsonl.zstd`。
 - 帧索引只记录**已证明**的帧边界（解码器恰好停住、后续字节能独立解帧、或文件到此结束且文本以换行收尾）；半截帧不记录。正好停在文件末尾、仅靠换行判定的那一帧不写入缓存，下次重读。索引版本/指纹不符即丢弃重建。索引逐事件校验 seq 连续性，非连续（含重复+缺失）的表不落盘、懒打开回退 eager。
-- 日志数组被替换时，宿主的解析水位（watermarks）一并作废，否则重新解析出的前缀永远不会再被回收。
+- 日志数组被替换时，回收进度一并作废；尚未落盘或替换失败的位置会在后续 tick 重试，不会被进度永久跳过。
+- 替换事件时同步清除 Session 自己的快照缓存，但已被外部调用方持有的冻结快照保留原内容和引用，不能强制释放。
 - surface 读不出来（投影被移除、会话已脱附）时退化为 `keepLastEvents` 尾部窗口，不让单个会话的异常弄失败整个 tick。
 - 字节预算只后移窗口起点，绝不前移；最新一条事件永远保留。
-- 延迟视图只持有轻量索引句柄，不固定帧索引本身：索引池驱逐一张表后，旧视图仍可按需重新获取索引，不会把被驱逐的表重新钉在内存里。插件卸载时清空索引池并转为临时读取模式，已替换事件上的 getter 继续有效。
+- 延迟视图只持有轻量索引句柄，不固定帧索引本身：索引池驱逐一张表后，旧视图仍可按需重新获取索引，不会把被驱逐的表重新钉在内存里。插件卸载时释放活跃索引池；旧 getter 仍可读，但不再填充旧代 payload 缓存。多个插件代际共用 Session service 持有的有界 reader，空闲时最多保留一张且不超出对应字节预算。
 - 打开时懒加载的包装在插件卸载时还原为原始解码；重复安装（插件重载）时每个包装都回退到真正的原始函数，旧实例的卸载不会覆盖新实例的包装。
 - 懒打开只在能拿到宿主权威事件词汇集时才提供视图；拿不到就回退 eager。回读守卫与打开后回收共用同一 handle，未知必需类型与退休形状在两条路径上都被拒绝。
 - 懒打开包装在后端就绪后每 250ms 重试安装直至成功，启动恢复不会因巡检间隔落进 eager 整体解码大会话的窗口。
@@ -157,6 +152,7 @@ DSH 宿主会把整个会话日志解析后常驻内存，其中工具结果（`
 | `index-deferred` | 本 tick 的冷扫描配额已用完。 |
 | `index-rewound` | 日志比索引覆盖的短，索引作废重建。 |
 | `lazy-unavailable` | 找不到该会话的日志文件。 |
+| `residency-api-required` | Session 没有原生替换接口，且无法核验为受支持的当前核心；不替换其事件。 |
 | `error` | 该会话出错（不影响其他会话），`error` 是原因。 |
 
 顶层字段：`heapMB` / `heapBeforeGC`（强制 GC 后的地板值与峰值）、`ms`（本 tick 占用事件循环的时间）、`hydration`（回读缓存的条数与字节）、`gc`（本 tick 是否强制回收）、`indexPool`（常驻索引数、估算字节、帧数、命中/重建/驱逐计数）。估算字节不等于 V8 精确 retained size，也不含正在同步解码的一帧的瞬时峰值。
@@ -175,6 +171,16 @@ DSH 宿主会把整个会话日志解析后常驻内存，其中工具结果（`
 ## 验证
 
 ```bash
-npm test          # node --test test/*.test.mjs：载荷、帧边界、字节预算、索引池、打开时懒加载回归
-npm run check     # node --check index.js / lazy.mjs / lazy-open.mjs / index-pool.mjs
+npm test
+npm run check
 ```
+
+`npm test` 运行普通 Node 回归。没有可用宿主模块时，Desktop 专属用例明确跳过；即使设置了 `DSH_INSTALL_DIR`，普通 Node 也不能读取 Desktop 的 `app.asar`，跳过不代表运行时兼容性通过。可解析的安装源若版本或哈希不符，测试仍失败。
+
+完整验证必须使用 Desktop 自带的 Electron 作为独立 Node 测试进程。下面两个路径是本机安装位置示例，换机时替换为实际绝对路径：
+
+```bash
+npm run test:installed -- "D:/DSH NEXT/DSH NEXT.exe" "D:/DSH NEXT/resources/app.asar"
+```
+
+此入口先验证 Electron 运行时及 Session 实现指纹，再执行全部测试；失败、跳过或取消均返回非零退出码。它不启动 GUI、不重启现有进程、不启用诊断插件，也不修改核心或实际会话。

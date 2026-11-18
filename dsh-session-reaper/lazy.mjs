@@ -29,6 +29,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { count, measureSync } from './diagnostics.mjs';
 
 const HEAD = /^\{"type":"[^"]{1,48}","seq":(\d+),/u;
 // Key order is not part of the contract, only that `type` precedes `seq` at the top level: a reader
@@ -463,22 +464,24 @@ export function createLogIndex(file, options = {}) {
 
   function framePayloads(index) {
     if (cachedIndex === index) return;
-    const buffer = readRange(starts[index], ends[index]);
-    const text = zlib.zstdDecompressSync(buffer).toString('utf8');
-    cachedTextBytes = text.length * 2;
-    const seqs = [];
-    const lines = [];
-    for (const line of text.split('\n')) {
-      if (line.length === 0) continue;
-      const seq = seqOf(line);
-      if (seq < 0) continue;
-      seqs.push(seq);
-      lines.push(line);
-    }
-    if (seqs.length === 0) throw new Error(`frame ${index} in ${file} carries no event`);
-    cachedIndex = index;
-    cachedSeqs = seqs;
-    cachedLines = lines;
+    return measureSync('reaper.frame', () => {
+      const buffer = readRange(starts[index], ends[index]);
+      const text = zlib.zstdDecompressSync(buffer).toString('utf8');
+      cachedTextBytes = text.length * 2;
+      const seqs = [];
+      const lines = [];
+      for (const line of text.split('\n')) {
+        if (line.length === 0) continue;
+        const seq = seqOf(line);
+        if (seq < 0) continue;
+        seqs.push(seq);
+        lines.push(line);
+      }
+      if (seqs.length === 0) throw new Error(`frame ${index} in ${file} carries no event`);
+      cachedIndex = index;
+      cachedSeqs = seqs;
+      cachedLines = lines;
+    }, ends[index] - starts[index]);
   }
 
   // ---- on-disk cache --------------------------------------------------------------------------
@@ -794,10 +797,8 @@ export function createLogIndexSync(file, options = {}) {
 const HYDRATED = new Map();
 const HYDRATED_BYTES = new Map();
 let hydratedBytes = 0;
-// One oversized payload (above the per-entry ceiling) is remembered outside the LRU so consecutive
-// getter reads of the SAME huge event reuse one parse instead of re-parsing it per key. It is a single
-// slot, so it adds at most one payload to residency — the one currently being read.
-let OVERSIZED = null;
+// No unaccounted oversized slot: every retained payload belongs to HYDRATED's byte budget.
+// Larger payloads remain readable but are borrowed only by the caller; repeated getters may reparse.
 let HYDRATION_LIMIT = 256;
 // Counting entries bounds nothing: the 256 largest lines of a real log are 21.4 MB of JSON while the
 // 99th percentile line is 30 KB, so one pass over a log with a few captured files resident hundreds
@@ -842,7 +843,6 @@ export function clearHydration() {
   HYDRATED.clear();
   HYDRATED_BYTES.clear();
   hydratedBytes = 0;
-  OVERSIZED = null;
   return cached;
 }
 
@@ -948,9 +948,11 @@ const MEASURED = new WeakMap();
  * @returns the parsed event, with its bound retrievable via `measuredSizeOf`.
  */
 export function measuredParse(line) {
-  const value = JSON.parse(line);
-  if (value !== null && typeof value === 'object') MEASURED.set(value, 44 * line.length + 64);
-  return value;
+  return measureSync('reaper.parse', () => {
+    const value = JSON.parse(line);
+    if (value !== null && typeof value === 'object') MEASURED.set(value, 44 * line.length + 64);
+    return value;
+  });
 }
 
 /** The parse-time measurement of a value produced by `measuredParse`, when present. */
@@ -960,24 +962,30 @@ export function measuredSizeOf(value) {
 
 function loadEvent(seq, hydrate) {
   const key = cacheKey(seq, hydrate);
+  // Disposed pool generations remain readable, but cannot rebuild a per-generation payload LRU.
+  if (hydrate.cacheAllowed === false) {
+    forget(key);
+    return hydrate(seq);
+  }
   const hit = HYDRATED.get(key);
   if (hit !== undefined) {
+    // Cache hits bypass the pool's hydrate entry, so they validate the source here.
+    hydrate.validateSource?.();
+    count('reaper.cache.hit');
     HYDRATED.delete(key);
     HYDRATED.set(key, hit);
     return hit;
   }
-  if (OVERSIZED !== null && OVERSIZED.key === key) return OVERSIZED.value;
+  count('reaper.cache.miss');
   const value = hydrate(seq);
   const size = MEASURED.get(value) ?? estimateBytes(value);
-  if (size <= entryCeiling()) {
-    OVERSIZED = null;
+  if (size <= Math.min(entryCeiling(), HYDRATION_BYTES)) {
     HYDRATED.set(key, value);
     HYDRATED_BYTES.set(key, size);
     hydratedBytes += size;
     evict();
-  } else {
-    OVERSIZED = { key, value };
   }
+  // Oversized payloads are borrowed by the caller only, never retained in an off-budget slot.
   return value;
 }
 
@@ -1126,7 +1134,7 @@ export function surfaceFloor(nodes, skipHead) {
  * on every tick leaked a generation of views per pass. The owner token makes the two cases
  * distinguishable — same owner, keep the view; different owner (a reload), rebind it once.
  */
-export function substituteLog(log, index, { keepFrom, types, from = 0, hydrate = index.hydrate }) {
+export function substituteLog(log, index, { keepFrom, types, from = 0, hydrate = index.hydrate, replaceEvent }) {
   // `'*'` means every type. It is only safe together with a `keepFrom` that respects the newest
   // compaction boundary — see `compactionFloor` — because a type whose payload a fold reads again
   // turns every read into a disk read.
@@ -1143,6 +1151,7 @@ export function substituteLog(log, index, { keepFrom, types, from = 0, hydrate =
   let skipped = 0;
   let pending = 0;
   let failures = 0;
+  let decidedThrough = keepFrom;
   for (let i = start; i < keepFrom; i += 1) {
     const event = log[i];
     if (!event || typeof event !== 'object') continue;
@@ -1161,16 +1170,24 @@ export function substituteLog(log, index, { keepFrom, types, from = 0, hydrate =
     const key = Number.isInteger(event.seq) ? event.seq : i;
     if (key > ceiling) {
       pending += 1;
+      decidedThrough = Math.min(decidedThrough, i);
       continue;
     }
     try {
-      log[i] = lazyEvent(event, key, hydrate);
+      const view = Object.freeze(lazyEvent(event, key, hydrate));
+      if (replaceEvent === undefined) log[i] = view;
+      else if (!replaceEvent(i, event, view)) {
+        failures += 1;
+        decidedThrough = Math.min(decidedThrough, i);
+        continue;
+      }
       substituted += 1;
     } catch {
       failures += 1;
+      decidedThrough = Math.min(decidedThrough, i);
     }
   }
-  return { substituted, skipped, pending, failures, scanned: keepFrom - start };
+  return { substituted, skipped, pending, failures, decidedThrough, scanned: keepFrom - start };
 }
 
 /** Per-event sizes, so a tick does not re-measure the window it measured last tick. */
@@ -1196,25 +1213,31 @@ export function eventBytes(event) {
   if (event.__lazy === true) return typeof event.__bytes === 'number' ? event.__bytes : 128;
   const known = SIZES.get(event);
   if (known !== undefined) return known;
-  const bytes = sizeOf(event, 0);
+  const bytes = sizeOf(event);
   SIZES.set(event, bytes);
   return bytes;
 }
 
-/** Recursive retained-size estimate; no early cap, because a budget needs the real number. */
-function sizeOf(value, depth) {
-  if (value === null || value === undefined) return 0;
-  const kind = typeof value;
-  if (kind === 'string') return 16 + value.length * 2;
-  if (kind === 'number' || kind === 'boolean') return 8;
-  if (kind !== 'object') return 0;
-  if (depth > 6) return 64;
-  let total = 32;
-  if (Array.isArray(value)) {
-    for (const item of value) total += sizeOf(item, depth + 1);
-    return total;
+/** Full-depth iterative estimate; accessors remain unmeasured rather than being invoked. */
+function sizeOf(value) {
+  let total = 0;
+  const stack = [value];
+  const seen = new WeakSet();
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (item === null || item === undefined) continue;
+    if (typeof item === 'string') { total += 16 + item.length * 2; continue; }
+    if (typeof item === 'number' || typeof item === 'boolean') { total += 8; continue; }
+    if (typeof item !== 'object' || seen.has(item)) continue;
+    seen.add(item);
+    total += 32;
+    for (const key of Object.keys(item)) {
+      if (!Array.isArray(item)) total += 16 + key.length * 2;
+      const descriptor = Object.getOwnPropertyDescriptor(item, key);
+      if (descriptor && Object.hasOwn(descriptor, 'value')) stack.push(descriptor.value);
+      else return Infinity; // Unknown lazy descendants cannot be called or undercounted as a small value.
+    }
   }
-  for (const key of Object.keys(value)) total += 16 + key.length * 2 + sizeOf(value[key], depth + 1);
   return total;
 }
 

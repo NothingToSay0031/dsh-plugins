@@ -30,8 +30,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { byteWindow, clearHydration, createTelemetryWriter, hydrationStats, isHydrated, makeEventGuard, setHydrationLimit, substituteLog, surfaceFloor } from './lazy.mjs';
-import { createLogIndexPool } from './index-pool.mjs';
+import { createLogIndexPool, createRetiredIndexCache } from './index-pool.mjs';
 import { installLazyOpen } from './lazy-open.mjs';
+import { resolveLegacySession, residencyFor } from './residency.mjs';
 import v8 from 'node:v8';
 import { runInNewContext } from 'node:vm';
 
@@ -294,6 +295,7 @@ function sessionLogFile(id, override) {
 export function apply(ctx, rawConfig) {
   const cfg = normalizeConfig(rawConfig);
   if (!cfg.enabled) return;
+  const LegacySession = resolveLegacySession();
   const me = ++REGISTRY.seq;
   REGISTRY.active = me;
   setHydrationLimit(cfg.hydrationCacheSize, cfg.hydrationCacheMB * 1024 * 1024);
@@ -303,7 +305,11 @@ export function apply(ctx, rawConfig) {
   // Events retain a stable lightweight handle. Only this pool owns heavy frame tables, so an
   // eviction really releases the table instead of leaving a generation pinned by old getters.
   const indexCacheDir = cfg.indexCacheDir || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'cache', 'session-reaper-index');
-  const indexPool = createLogIndexPool({ maxEntries: cfg.indexCacheSize, maxBytes: cfg.indexCacheMB * 1048576 });
+  // The service, not globalThis or a disposed plugin, owns the cross-generation idle reader.
+  const sessionsService = ctx.sessions[Symbol.for('cordis.original')] ?? ctx.sessions;
+  const retiredKey = Symbol.for('dsh-session-reaper.retired-reader.v2');
+  const retiredCache = sessionsService[retiredKey] ??= createRetiredIndexCache();
+  const indexPool = createLogIndexPool({ maxEntries: cfg.indexCacheSize, maxBytes: cfg.indexCacheMB * 1048576, retiredCache });
   const indexHandles = new WeakMap();
   // One handle per log file, shared by the open-time wrapper and the post-open tick: views from
   // both paths then carry the SAME owner, so the tick skips them instead of re-wrapping (which
@@ -534,8 +540,15 @@ export function apply(ctx, rawConfig) {
         }
         index.saveCache();
         const from = Math.min(watermarks.get(sessionId) ?? 0, keepFrom);
-        const out = substituteLog(log, index, { keepFrom, types: cfg.types, from, hydrate: handle.hydrate });
-        watermarks.set(sessionId, keepFrom);
+        const residency = residencyFor(session, LegacySession);
+        if (!residency) {
+          return { id: sessionId, events: log.length, keepFrom, touched: 0, mode: 'residency-api-required' };
+        }
+        const out = substituteLog(log, index, {
+          keepFrom, types: cfg.types, from, hydrate: handle.hydrate,
+          replaceEvent: residency.replace,
+        });
+        watermarks.set(sessionId, out.decidedThrough);
         return {
           id: sessionId,
           events: log.length,
@@ -544,6 +557,7 @@ export function apply(ctx, rawConfig) {
           strings: out.substituted,
           scanned: out.scanned,
           mode: 'lazy',
+          residency: residency.mode,
           frames: index.frameCount,
           ...(index.complete ? {} : { tornTail: Math.max(0, index.fileSize() - index.scannedTo) }),
           ...(out.skipped > 0 ? { skipped: out.skipped } : {}),
@@ -1052,30 +1066,29 @@ export function apply(ctx, rawConfig) {
   };
   ensureLazyOpen();
 
-  try {
-    ctx.on('dispose', () => {
-      stopped = true;
-      if (lazyOpenRetry !== null) {
-        clearInterval(lazyOpenRetry);
-        lazyOpenRetry = null;
-      }
-      try {
-        stopTimer?.();
-      } catch {
-        /* ignore */
-      }
-      try {
-        uninstallLazyOpen?.();
-      } catch {
-        /* ignore */
-      }
-      // Residual lazy views remain readable through ephemeral leases, but no warm table survives.
-      indexPool.close();
-      clearHydration();
-    });
-  } catch {
-    /* best-effort: ctx.interval already ties the timer to the fiber */
-  }
+  // Current Cordis disposes effects; it does not emit the legacy 'dispose' event.
+  // This must own the fallback timer, lazy-open wrapper, and index pool as one lifetime.
+  ctx.effect(() => () => {
+    stopped = true;
+    if (lazyOpenRetry !== null) {
+      clearInterval(lazyOpenRetry);
+      lazyOpenRetry = null;
+    }
+    try {
+      stopTimer?.();
+    } catch {
+      /* ignore */
+    }
+    try {
+      uninstallLazyOpen?.();
+    } catch {
+      /* ignore */
+    }
+    // Active tables are released; residual views share the Session-service-owned bounded idle reader.
+    indexPool.close();
+    clearHydration();
+    return writeTelemetry.flush();
+  });
 
   // `name` records which module build is live: the row id and this label are separate, and a reload
   // that silently kept an older instance would otherwise be invisible in the telemetry.

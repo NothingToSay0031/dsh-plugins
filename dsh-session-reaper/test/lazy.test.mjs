@@ -772,19 +772,17 @@ test('a payload of many medium children is bounded above, never undercounted', (
   const index = createLogIndexSync(file);
   const view = lazyEvent(events[0], 0, index.hydrate);
   assert.equal(view.data.rows.length, 15_000);
-  // The O(1) bound (44x line chars) exceeds the 2 MB ceiling for this ~375 KB line, so the payload
-  // is served through the oversized single slot: never undercounted, never retained past budget.
   const stats = hydrationStats();
   assert.equal(stats.cached, 0);
   assert.equal(stats.bytes, 0);
-  assert.equal(view.data.rows.length, 15_000, 'the single slot still serves repeat reads');
+  assert.equal(view.data.rows.length, 15_000, 'uncached oversized payloads remain readable');
   index.close();
   setHydrationLimit(256, 64 * 1024 * 1024);
   clearHydration();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('consecutive reads of one oversized payload reuse a single parse', () => {
+test('consecutive oversized reads remain readable without an off-budget retained slot', () => {
   clearHydration();
   setHydrationLimit(8, 4 * 1024 * 1024); // ceiling 1 MB
   const real = { type: 'tool/result', seq: 0, time: 1, data: { text: 'q'.repeat(600_000) } };
@@ -794,7 +792,8 @@ test('consecutive reads of one oversized payload reuse a single parse', () => {
   assert.equal(view.data.text.length, 600_000);
   assert.equal(view.data.text.length, 600_000, 'a second read of the same oversized event');
   assert.equal(view.type, 'tool/result', 'another key of the same event');
-  assert.equal(calls, 1, 'the oversized single slot served every key from one parse');
+  assert.equal(calls, 2, 'oversized payloads are borrowed on each read, never retained off budget');
+  assert.equal(hydrationStats().bytes, 0);
   assert.equal(isHydrated(0, hydrate), false, 'it is still not in the bounded LRU');
   setHydrationLimit(256, 64 * 1024 * 1024);
   clearHydration();
