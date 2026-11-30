@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Agent control center",
+    "description": "Edit per-model compaction points, retained tail, headroom and summary caps. Choose a live default model and effort from unique subagent candidates for subsequent Spawn/Fork creation. Save presets once to migrate delegation tools."
+  }
+}

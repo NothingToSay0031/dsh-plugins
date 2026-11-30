@@ -59,9 +59,9 @@ DSH 宿主会把整个会话日志解析后常驻内存，其中工具结果（`
 
 ## 安装与启用
 
-0.8.6 是独立插件更新，适配当前 Desktop 2.0.23-next / DSH 0.2.2-rc.3，不需要修改 ASAR、升级核心或启用诊断插件。通过现有插件安装入口安装 `.tgz` 包；`plugin_manager` 对应操作为 `action: "install_bundle"`，`target` 为安装包的绝对路径。安装会更新目标 profile 的插件依赖；本离线产物本身不执行安装或重启。
+0.9.0 开发版以运行时行为验证提供升级兼容，不固定绑定某个 DSH 发布版本；当前实际安装环境验证使用 Desktop 2.0.23-next / DSH 0.2.2-rc.3，不需要修改 ASAR、升级核心或启用诊断插件。通过现有插件安装入口安装 `.tgz` 包；`plugin_manager` 对应操作为 `action: "install_bundle"`，`target` 为安装包的绝对路径。安装会更新目标 profile 的插件依赖；本离线产物本身不执行安装或重启。
 
-插件从运行中的 `DSH_INSTALL_DIR` 定位 Session，并校验其版本和实现文件 SHA-256。当前核心没有 residency symbol 时，插件仅对已核验的 Session 实现替换事件并清除内部快照缓存，不修改 Session 原型或核心文件；版本或字节不匹配时停止此项替换并报告 `residency-api-required`。已被调用方持有的旧快照保持不变。
+插件从运行中的 Host 入口（或显式安装锚）定位 Session。优先使用可识别的原生 residency 能力；否则先在独立微型 Session 上验证替换、快照、消息派生和追加行为，通过后才启用兼容回收。不再以固定版本号或整文件 SHA-256 拒绝升级。真实对象仍须通过原型、非 Proxy、可写字段及提交身份检查；不修改 Session 原型或核心文件。行为不兼容时告警并报告 `residency-api-required`，不强行操作；已被调用方持有的旧快照保持不变。探针验证语义，不保证未来实现没有隐藏缓存；实际回收效果须以遥测和负载测试确认。详见 [升级兼容说明](docs/compatibility.md)。
 
 插件自带的 `cordis.patch.yml` 会插入原有 `local-session-reaper` 配置行，无需手工编辑核心或 profile 文件。已有 profile 覆盖配置仍需以实际安装结果为准；配置行的格式为：
 
@@ -175,7 +175,7 @@ npm test
 npm run check
 ```
 
-`npm test` 运行普通 Node 回归。没有可用宿主模块时，Desktop 专属用例明确跳过；即使设置了 `DSH_INSTALL_DIR`，普通 Node 也不能读取 Desktop 的 `app.asar`，跳过不代表运行时兼容性通过。可解析的安装源若版本或哈希不符，测试仍失败。
+`npm test` 运行普通 Node 回归。没有可用宿主模块时，Desktop 专属用例明确跳过；即使设置了 `DSH_INSTALL_DIR`，普通 Node 也不能读取 Desktop 的 `app.asar`，跳过不代表运行时兼容性通过。可解析的安装源若未通过 Session 行为探针，测试仍失败。
 
 完整验证必须使用 Desktop 自带的 Electron 作为独立 Node 测试进程。下面两个路径是本机安装位置示例，换机时替换为实际绝对路径：
 
@@ -183,4 +183,4 @@ npm run check
 npm run test:installed -- "D:/DSH NEXT/DSH NEXT.exe" "D:/DSH NEXT/resources/app.asar"
 ```
 
-此入口先验证 Electron 运行时及 Session 实现指纹，再执行全部测试；失败、跳过或取消均返回非零退出码。它不启动 GUI、不重启现有进程、不启用诊断插件，也不修改核心或实际会话。
+此入口先验证 Electron 运行时及 Session 行为兼容性，再执行全部测试；失败、跳过或取消均返回非零退出码。它不启动 GUI、不重启现有进程、不启用诊断插件，也不修改核心或实际会话。

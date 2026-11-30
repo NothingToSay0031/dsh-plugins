@@ -36,8 +36,8 @@ const probe = `
   import assert from 'node:assert/strict';
   import { resolveLegacySession } from ${JSON.stringify(new URL('../residency.mjs', import.meta.url).href)};
   assert.ok(process.versions.electron, 'The selected executable must provide the Desktop Electron runtime');
-  assert.equal(typeof resolveLegacySession(), 'function', 'Installed Session version and implementation hash must match');
-  console.log(JSON.stringify({ node: process.version, electron: process.versions.electron, sessionFingerprintVerified: true }));
+  assert.equal(typeof resolveLegacySession(), 'function', 'Installed Session must pass the detached residency behavior probe');
+  console.log(JSON.stringify({ node: process.version, electron: process.versions.electron, sessionBehaviorVerified: true }));
 `;
 process.stdout.write(run(['--input-type=module', '-e', probe]));
 const output = run(['--test', '--test-timeout=15000', '--test-reporter=tap', 'test/*.test.mjs']);

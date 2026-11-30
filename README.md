@@ -5,7 +5,7 @@ DeepSeek Harness（DSH）的独立插件集合。每个插件自包含，不修�
 | 插件 | 简介 |
 | --- | --- |
 | [dsh-compaction-envelope](dsh-compaction-envelope/) | 让压缩摘要请求继承会话的思考强度，命中提供方 prompt cache |
-| [dsh-compaction-targets](dsh-compaction-targets/) | 按模型设置压缩触发点与子代理默认路由的设置页 |
+| [dsh-agent-control-center](dsh-agent-control-center/) | 按模型设置压缩触发点，并统一设置子代理候选模型与思考强度（取代旧的 dsh-compaction-targets） |
 | [dsh-material](dsh-material/) | 客户端材质层：渐变、半透明、毛玻璃，十四套配色与三条调节滑杆 |
 | [dsh-model-control](dsh-model-control/) | 切换模型自动用最高思考强度；逐回复显示实际模型标签 |
 | [dsh-model-history](dsh-model-history/) | 只读记录会话实际使用的模型与思考强度 |

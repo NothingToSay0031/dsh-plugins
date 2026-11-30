@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { applyTargets, getSnapshot, TargetError, __test } from '../compaction-patch.js';
@@ -107,6 +106,18 @@ async function setup() {
   };
 }
 
+test('unified-save compaction preflight validates changed values without writing patch or backup', async () => {
+  const f = await setup();
+  const options = { env: f.env, validateOnly: true };
+  const snapshot = await getSnapshot(options);
+  const before = await readFile(f.patchPath, 'utf8');
+  const result = await applyTargets(bodyFor(snapshot, { 'model-a': { compactAtTokens: 250000 } }), options);
+  assert.equal(result.validated, true);
+  assert.equal(await readFile(f.patchPath, 'utf8'), before);
+  assert.deepEqual(backupsIn(await readdir(f.profile)), []);
+  assert.deepEqual(await readdir(f.home), []);
+});
+
 function backupsIn(files) {
   return files.filter(name => /^cordis\.patch\.yml\.bak-\d{8}-\d{6}(?:-\d+)?$/.test(name));
 }
@@ -141,7 +152,7 @@ test('boot read is zero-write and keeps the dynamic model table', async () => {
   assert.equal(await readFile(fixture.patchPath, 'utf8'), before);
   assert.deepEqual(await readdir(fixture.profile), filesBefore);
   assert.deepEqual(backupsIn(await readdir(fixture.profile)), []);
-  assert.equal(existsSync(path.join(fixture.home, 'compaction-targets.json')), false);
+  assert.deepEqual(await readdir(fixture.home), []);
 });
 
 test('same values are a no-op and do not create backup or JSON', async () => {
@@ -154,7 +165,7 @@ test('same values are a no-op and do not create backup or JSON', async () => {
   assert.equal(result.restartNotice, '无需重启客户端，新建会话即可生效；已有会话沿用创建时的预设设置');
   assert.equal(await readFile(fixture.patchPath, 'utf8'), before);
   assert.deepEqual(backupsIn(await readdir(fixture.profile)), []);
-  assert.equal(existsSync(path.join(fixture.home, 'compaction-targets.json')), false);
+  assert.deepEqual(await readdir(fixture.home), []);
 });
 
 test('multi-preset save appends a full override and disables the pruner', async () => {
@@ -205,7 +216,7 @@ test('multi-preset save appends a full override and disables the pruner', async 
   );
 });
 
-test('changes only the compaction block, writes backup and JSON, then is idempotent', async () => {
+test('changes only the compaction block, writes a backup, then is idempotent', async () => {
   const fixture = await setup();
   const snapshot = await getSnapshot({ env: fixture.env });
   const before = await readFile(fixture.patchPath, 'utf8');
@@ -229,15 +240,6 @@ test('changes only the compaction block, writes backup and JSON, then is idempot
   assert.equal(__test.outsideText(before, rangeBefore), __test.outsideText(after, rangeAfter));
   assert.equal(after.includes('thresholdRatio: 0.28'), true);
   assert.equal(after.includes('thresholdRatio: 0.276'), true);
-
-  const json = JSON.parse(await readFile(path.join(fixture.home, 'compaction-targets.json'), 'utf8'));
-  assert.deepEqual(json.models, [
-    { provider: 'demo', model: 'model-a', compactAtTokens: 280000 },
-    { provider: 'demo', model: 'model-b', compactAtTokens: 276000 },
-  ]);
-  assert.equal(json.retainTokens, 30000);
-  assert.equal(json.headroomTokens, 8192);
-  assert.equal(json.summarizerMaxTokens, 20000);
 
   const backupCount = backupsIn(await readdir(fixture.profile)).length;
   assert.equal(backupCount, 1);
@@ -281,7 +283,7 @@ test('hard failures leave the patch untouched and name the three numbers', async
       && /128000/.test(JSON.stringify(error.details)),
   );
   assert.equal(await readFile(fixture.patchPath, 'utf8'), before);
-  assert.equal(existsSync(`${fixture.patchPath}.bak-compaction-targets`), false);
+  assert.deepEqual(await readdir(fixture.home), []);
 });
 
 test('reserve mismatch is validated and reported without writing llm-pi-ai', async () => {
@@ -1050,49 +1052,15 @@ const MODEL_SELECTION_PROFILE = `- id: llm-pi-ai
         model: acme/model-flash
 `;
 
-test('the snapshot reports how child model selection is configured', async () => {
+test('compaction snapshot omits the removed model authorization report', async () => {
   const fixture = await setup();
   await writeFile(fixture.patchPath, MODEL_SELECTION_PROFILE, 'utf8');
   const snapshot = await getSnapshot({ env: fixture.env, presets: PRESET_SOURCES });
-
-  const report = snapshot.modelSelection;
-  assert.equal(report.policy.declared, true);
-  assert.equal(report.policy.enabled, true);
-  assert.deepEqual(report.policy.allowedModels, [
-    { provider: 'acme', model: 'acme/model-mini' },
-    { provider: 'acme', model: 'acme/model-flash' },
-  ]);
-
-  const standard = report.presets.find(preset => preset.id === 'standard');
-  assert.equal(standard.tool.modelSelection, true);
-  assert.equal(standard.tool.modelDiscovery, true);
-  assert.deepEqual(standard.tool.agentOptions, {
-    provider: 'acme',
-    model: 'acme/model-flash',
-    reasoningEffort: 'max',
-  });
-  // The fork instance keeps its own configuration.
-  assert.equal(standard.forkTool.modelSelection, false);
-
-  const codes = report.checks.map(check => check.code);
-  assert.equal(codes.includes('policy-missing'), false);
-  assert.equal(codes.includes('policy-disabled'), false);
-  assert.equal(codes.includes('preset-model-selection-off'), false);
-  assert.equal(codes.includes('default-route-not-allowed'), false);
+  assert.equal(Object.hasOwn(snapshot, 'modelSelection'), false);
+  assert.ok(snapshot.presets.length > 0);
 });
 
-test('a missing authorization row is reported instead of failing', async () => {
-  const fixture = await setup();
-  await writeFile(fixture.patchPath, MODEL_SELECTION_PROFILE.replace(/- id: subagent-model-selection-settings[\s\S]*$/, ''), 'utf8');
-  const snapshot = await getSnapshot({ env: fixture.env, presets: PRESET_SOURCES });
-  const report = snapshot.modelSelection;
-  assert.equal(report.policy.declared, false);
-  assert.equal(report.policy.enabled, false);
-  assert.equal(report.checks.some(check => check.code === 'policy-missing'), true);
-});
-
-
-test('no separate limit gives every model its own declared output cap', async () => {
+test('no separate limit gives every model its own declared output cap and survives reread', async () => {
   const fixture = await setup();
   const snapshot = await getSnapshot({ env: fixture.env });
   assert.equal(snapshot.global.summarizerUnlimited, false, 'a number in the file means a real limit');
@@ -1110,10 +1078,6 @@ test('no separate limit gives every model its own declared output cap', async ()
   // the global fallback add one occurrence each.
   assert.equal((after.match(/maxTokens: 128000/g) ?? []).length, 2, 'model-a keeps its 128000');
   assert.equal((after.match(/maxTokens: 64000/g) ?? []).length, 2, 'the global fallback is the smallest cap');
-
-  const json = JSON.parse(await readFile(path.join(fixture.home, 'compaction-targets.json'), 'utf8'));
-  assert.equal(json.summarizerMaxTokens, 64000);
-  assert.equal(json.summarizerUnlimited, true);
 
   const again = await getSnapshot({ env: fixture.env });
   assert.equal(again.global.summarizerUnlimited, true, 'the mode survives a re-read');
@@ -1348,274 +1312,105 @@ async function routeFixture(profile = ROUTE_PROFILE) {
   return fixture;
 }
 
-test('the snapshot reports the child default route and each model\'s efforts', async () => {
+test('compaction snapshot keeps model efforts but has no old subagent route settings', async () => {
   const fixture = await routeFixture();
   const snapshot = await getSnapshot({ env: fixture.env, presets: ROUTE_SOURCES });
   assert.deepEqual(snapshot.models.map(model => model.efforts), [['high', 'max'], []]);
-
-  const report = snapshot.modelSelection;
-  const standard = report.presets.find(preset => preset.id === 'standard');
-  assert.equal(standard.source, 'row');
-  assert.deepEqual(standard.route, { provider: 'demo', model: 'model-a', reasoningEffort: 'max' });
-  assert.deepEqual(standard.tool.agentOptions, standard.route);
-  // The declaration behind the row is the same route here.
-  // The declaration behind the row does not carry the route; the row does.
-  assert.equal(standard.declaredRoute, undefined);
-
-  const minimal = report.presets.find(preset => preset.id === 'minimal');
-  assert.equal(minimal.tool, undefined);
-  assert.equal(minimal.route, undefined);
-  assert.equal(report.checks.some(check => check.code === 'preset-no-delegation-tool' && check.preset === 'minimal'), true);
+  assert.equal(Object.hasOwn(snapshot, 'modelSelection'), false);
+  const result = await applyTargets({ ...bodyFor(snapshot), presets: ['standard'] }, { env: fixture.env, presets: ROUTE_SOURCES });
+  assert.equal(Object.hasOwn(result, 'subagentRoutes'), false);
+  assert.equal(Object.hasOwn(result, 'routeNotes'), false);
 });
 
-test('a save writes the route into the row and keeps every other field', async () => {
-  const fixture = await routeFixture();
-  const snapshot = await getSnapshot({ env: fixture.env, presets: ROUTE_SOURCES });
-  const body = {
-    ...bodyFor(snapshot),
-    presets: ['standard'],
-    subagentRoutes: { standard: { provider: 'demo', model: 'model-b' } },
-  };
-  const result = await applyTargets(body, { env: fixture.env, presets: ROUTE_SOURCES });
-  assert.equal(result.changed, true);
-  assert.deepEqual(result.subagentRoutes, [{ preset: 'standard', provider: 'demo', model: 'model-b' }]);
+const ROUTER_MODULE = '@local/dsh-compaction-targets/tool';
+const walkRouting = rows => rows.flatMap(row => [row, ...(row.group === true ? walkRouting(row.config) : [])]);
 
-  const after = await readFile(fixture.patchPath, 'utf8');
-  assert.equal((after.match(/agentOptions/g) ?? []).length, 1, 'the block is replaced, not duplicated');
-  assert.match(after, /\n {14}agentOptions:\n {16}provider: demo\n {16}model: model-b\n {10}- id: tool-subagent-fork/);
-  const block = /\n {14}agentOptions:\n([\s\S]*?)\n {10}- id: tool-subagent-fork/.exec(after);
-  assert.ok(block);
-  assert.equal(block[1].includes('model: model-a'), false, 'the old model is gone');
-  assert.equal(block[1].includes('reasoningEffort'), false, 'an omitted effort is not written');
-  assert.equal(after.includes('modelSelection: true'), true, 'the upstream keys stay');
-  assert.equal(after.includes('disabled: true'), true, 'the pruner is still disabled');
-  assert.equal(after.includes("disabled: !!js process.platform === 'win32'"), true);
-
-  const again = await getSnapshot({ env: fixture.env, presets: ROUTE_SOURCES });
-  const standard = again.modelSelection.presets.find(preset => preset.id === 'standard');
-  assert.deepEqual(standard.route, { provider: 'demo', model: 'model-b' });
-
-  const repeat = await applyTargets({
-    ...bodyFor(again),
-    presets: ['standard'],
-    subagentRoutes: { standard: { provider: 'demo', model: 'model-b' } },
-  }, { env: fixture.env, presets: ROUTE_SOURCES });
-  assert.equal(repeat.changed, false, 'saving the same route again is a no-op');
-  assert.equal(await readFile(fixture.patchPath, 'utf8'), after);
-});
-
-test('inheriting the parent route removes the block', async () => {
-  const fixture = await routeFixture();
-  const snapshot = await getSnapshot({ env: fixture.env, presets: ROUTE_SOURCES });
-  const result = await applyTargets({
-    ...bodyFor(snapshot),
-    presets: ['standard'],
-    subagentRoutes: { standard: null },
-  }, { env: fixture.env, presets: ROUTE_SOURCES });
-  assert.equal(result.changed, true);
-  assert.deepEqual(result.subagentRoutes, [{ preset: 'standard', inherited: true }]);
-
-  const after = await readFile(fixture.patchPath, 'utf8');
-  assert.equal(after.includes('agentOptions'), false);
-  assert.equal(after.includes('modelSelection: true'), true, 'the rest of the delegation row stays');
-
-  const again = await getSnapshot({ env: fixture.env, presets: ROUTE_SOURCES });
-  const standard = again.modelSelection.presets.find(preset => preset.id === 'standard');
-  assert.equal(standard.route, undefined);
-});
-
-test('a route outside llm-pi-ai or an undeclared effort is refused', async () => {
+test('removed subagentRoutes API rejects before any write, including null and empty values', async () => {
   const fixture = await routeFixture();
   const snapshot = await getSnapshot({ env: fixture.env, presets: ROUTE_SOURCES });
   const before = await readFile(fixture.patchPath, 'utf8');
-
-  await assert.rejects(
-    applyTargets({
-      ...bodyFor(snapshot),
-      presets: ['standard'],
-      subagentRoutes: { standard: { provider: 'demo', model: 'model-gone' } },
-    }, { env: fixture.env, presets: ROUTE_SOURCES }),
-    error => error.code === 'compaction-targets/route-unknown' && /demo\/model-gone/.test(error.message),
-  );
-  await assert.rejects(
-    applyTargets({
-      ...bodyFor(snapshot),
-      presets: ['standard'],
-      subagentRoutes: { standard: { provider: 'demo', model: 'model-a', reasoningEffort: 'xhigh' } },
-    }, { env: fixture.env, presets: ROUTE_SOURCES }),
-    error => error.code === 'compaction-targets/route-effort' && /xhigh/.test(error.message),
-  );
-  // model-b declares no reasoningEfforts at all.
-  await assert.rejects(
-    applyTargets({
-      ...bodyFor(snapshot),
-      presets: ['standard'],
-      subagentRoutes: { standard: { provider: 'demo', model: 'model-b', reasoningEffort: 'max' } },
-    }, { env: fixture.env, presets: ROUTE_SOURCES }),
-    error => error.code === 'compaction-targets/route-effort',
-  );
-  assert.equal(await readFile(fixture.patchPath, 'utf8'), before, 'nothing was written');
+  for (const value of [{ standard: { provider: 'demo', model: 'model-b' } }, {}, null]) {
+    await assert.rejects(applyTargets({ ...bodyFor(snapshot), subagentRoutes: value }, { env: fixture.env, presets: ROUTE_SOURCES }),
+      error => error.code === 'compaction-targets/legacy-route-api');
+  }
+  assert.equal(await readFile(fixture.patchPath, 'utf8'), before);
 });
 
-test('a preset without a delegation tool cannot receive a route', async () => {
+for (const previousModule of ['@deepseek-ai/dsh-tool-subagent', '@local/dsh-subagent-router/tool']) {
+  test(`ordinary unchanged compaction save migrates ${previousModule} in existing preset`, async () => {
+    const profile = ROUTE_PROFILE.replaceAll('@deepseek-ai/dsh-tool-subagent\'', previousModule + "'");
+    const fixture = await routeFixture(profile);
+    const snapshot = await getSnapshot({ env: fixture.env, presets: ROUTE_SOURCES });
+    assert.equal(snapshot.presets.find(row => row.id === 'standard').drift.length, 0);
+    const result = await applyTargets({ ...bodyFor(snapshot), presets: ['standard'] }, { env: fixture.env, presets: ROUTE_SOURCES });
+    assert.equal(result.changed, true, 'migration must not be skipped by unchanged compaction values');
+    const after = await readFile(fixture.patchPath, 'utf8');
+    const docs = __test.parseEntryList(after, 'migrated');
+    const rows = walkRouting(docs.find(row => row.id === 'preset-standard').config.plugins);
+    const spawn = rows.find(row => row.id === 'tool-subagent');
+    const fork = rows.find(row => row.id === 'tool-subagent-fork');
+    assert.equal(spawn.name, ROUTER_MODULE);
+    assert.equal(fork.name, ROUTER_MODULE);
+    assert.equal(spawn.config.modelSelection, true);
+    assert.equal(fork.config.modelSelection, undefined, 'Fork keeps native disabled default');
+    assert.equal(fork.config.provider, 'fork');
+    assert.deepEqual(spawn.config.agentOptions, { provider: 'demo', model: 'model-a', reasoningEffort: 'max' }, 'legacy fixed options preserved');
+    const again = await getSnapshot({ env: fixture.env, presets: ROUTE_SOURCES });
+    assert.equal(again.presets.find(row => row.id === 'standard').drift.length, 0);
+    const repeat = await applyTargets({ ...bodyFor(again), presets: ['standard'] }, { env: fixture.env, presets: ROUTE_SOURCES });
+    assert.equal(repeat.changed, false);
+    assert.equal(await readFile(fixture.patchPath, 'utf8'), after);
+  });
+}
+
+test('saved preset without an upstream declaration migrates on an otherwise unchanged save', async () => {
   const fixture = await routeFixture();
-  const snapshot = await getSnapshot({ env: fixture.env, presets: ROUTE_SOURCES });
-  await assert.rejects(
-    applyTargets({
-      ...bodyFor(snapshot),
-      presets: ['minimal'],
-      subagentRoutes: { minimal: { provider: 'demo', model: 'model-a' } },
-    }, { env: fixture.env, presets: ROUTE_SOURCES }),
-    error => error.code === 'compaction-targets/no-delegation-tool' && /minimal/.test(error.message),
-  );
-});
-
-test('a route for a preset outside the save is refused', async () => {
-  const fixture = await routeFixture();
-  const snapshot = await getSnapshot({ env: fixture.env, presets: ROUTE_SOURCES });
-  await assert.rejects(
-    applyTargets({
-      ...bodyFor(snapshot),
-      presets: ['standard'],
-      subagentRoutes: { minimal: null },
-    }, { env: fixture.env, presets: ROUTE_SOURCES }),
-    error => error.code === 'compaction-targets/route-preset',
-  );
-});
-
-test('the route edit keeps keys the page does not manage', async () => {
-  const fixture = await routeFixture(ROUTE_PROFILE.replace(
-    '                reasoningEffort: max\n',
-    '                reasoningEffort: max\n                maxTokens: 4096\n',
-  ));
-  const snapshot = await getSnapshot({ env: fixture.env, presets: ROUTE_SOURCES });
-  await applyTargets({
-    ...bodyFor(snapshot),
-    presets: ['standard'],
-    subagentRoutes: { standard: { provider: 'demo', model: 'model-b' } },
-  }, { env: fixture.env, presets: ROUTE_SOURCES });
-
-  const after = await readFile(fixture.patchPath, 'utf8');
-  assert.match(after, /\n {16}model: model-b\n {16}maxTokens: 4096\n/);
-  const block = /\n {14}agentOptions:\n([\s\S]*?)\n {10}- id: tool-subagent-fork/.exec(after);
-  assert.ok(block);
-  assert.equal(block[1].includes('reasoningEffort'), false);
-  assert.equal(block[1].includes('maxTokens: 4096'), true, 'the key the page does not manage is kept');
-});
-
-test('a page-managed route wins over the profile overlay and is not drift', async () => {
-  const declared = ROUTE_PROFILE + `- id: compaction-targets
-  config:
-    presetOverrides:
-      standard:
-        - id: tool-subagent
-          config:
-            agentOptions:
-              provider: demo
-              model: model-b
-`;
-  const fixture = await routeFixture(declared);
-  const snapshot = await getSnapshot({ env: fixture.env, presets: ROUTE_SOURCES });
-  const standard = snapshot.modelSelection.presets.find(preset => preset.id === 'standard');
-  assert.deepEqual(standard.route, { provider: 'demo', model: 'model-a', reasoningEffort: 'max' });
-  assert.deepEqual(standard.declaredRoute, { provider: 'demo', model: 'model-b' });
-  assert.equal(snapshot.presets.find(preset => preset.id === 'standard').drift.length, 0);
-
-  // Saving without touching the route keeps the row's value, not the overlay's.
-  const result = await applyTargets({
-    ...bodyFor(snapshot),
-    presets: ['standard'],
-    subagentRoutes: { standard: { provider: 'demo', model: 'model-a', reasoningEffort: 'max' } },
-  }, { env: fixture.env, presets: ROUTE_SOURCES });
-  assert.equal(result.changed, false);
-  assert.equal(await readFile(fixture.patchPath, 'utf8'), declared);
-});
-
-test('a preset row without an upstream declaration can change its route', async () => {
-  const custom = `${ROUTE_PROFILE}
-- id: preset-custom
-  config:
-    id: custom
-    plugins:
-      - id: compaction
-        name: cordis:group
-        group: true
-        config:
-          - id: compaction-basic
-            name: '@deepseek-ai/dsh-compaction-basic'
-            config:
-              thresholdRatio: 0.3
-              headroomTokens: 8192
-              maxTokens: 20000
-              retainTokens: 30000
-      - id: delegation
-        name: cordis:group
-        group: true
-        config:
-          - id: tool-subagent
-            name: '@deepseek-ai/dsh-tool-subagent'
-            config:
-              provider: spawn
-              toolName: subagent
-              agentOptions:
-                provider: demo
-                model: model-a
-`;
-  const fixture = await routeFixture(custom);
-  const sources = [...ROUTE_SOURCES, { id: 'custom', name: 'Custom', order: 9 }];
+  const sources = [{ id: 'standard', name: 'Standard' }];
   const snapshot = await getSnapshot({ env: fixture.env, presets: sources });
-  const result = await applyTargets({
-    ...bodyFor(snapshot),
-    presets: ['custom'],
-    subagentRoutes: { custom: { provider: 'demo', model: 'model-b' } },
-  }, { env: fixture.env, presets: sources });
+  const result = await applyTargets({ ...bodyFor(snapshot), presets: ['standard'] }, { env: fixture.env, presets: sources });
   assert.equal(result.changed, true);
   const after = await readFile(fixture.patchPath, 'utf8');
-  const row = after.slice(after.indexOf('- id: preset-custom'));
-  assert.match(row, /agentOptions:\n {16}provider: demo\n {16}model: model-b/);
-  const customBlock = /agentOptions:\n([\s\S]*)$/.exec(row);
-  assert.ok(customBlock);
-  assert.equal(customBlock[1].includes('model: model-a'), false);
+  assert.equal((after.match(/name: '@local\/dsh-compaction-targets\/tool'/g) ?? []).length, 2);
 });
 
-test('CRLF patches keep CRLF in the written route block', async () => {
+test('a newly generated arbitrary preset routes delegation from the dynamic upstream declaration', async () => {
+  const fixture = await routeFixture();
+  const sources = [...ROUTE_SOURCES, { id: 'my-preset', upstream: upstreamOf('my-preset', 8, ROUTE_UPSTREAM) }];
+  const snapshot = await getSnapshot({ env: fixture.env, presets: sources });
+  const result = await applyTargets({ ...bodyFor(snapshot), presets: ['my-preset'] }, { env: fixture.env, presets: sources });
+  assert.equal(result.changed, true);
+  const docs = __test.parseEntryList(await readFile(fixture.patchPath, 'utf8'), 'new preset');
+  const rows = walkRouting(docs.find(row => row.id === 'preset-my-preset').config.plugins);
+  assert.equal(rows.find(row => row.id === 'tool-subagent').name, ROUTER_MODULE);
+  assert.equal(rows.find(row => row.id === 'tool-subagent-fork').name, ROUTER_MODULE);
+});
+
+test('migration keeps CRLF and !!js expressions', async () => {
   const fixture = await routeFixture(ROUTE_PROFILE.replace(/\n/g, '\r\n'));
   const snapshot = await getSnapshot({ env: fixture.env, presets: ROUTE_SOURCES });
-  await applyTargets({
-    ...bodyFor(snapshot),
-    presets: ['standard'],
-    subagentRoutes: { standard: { provider: 'demo', model: 'model-a', reasoningEffort: 'high' } },
-  }, { env: fixture.env, presets: ROUTE_SOURCES });
-
+  await applyTargets({ ...bodyFor(snapshot), presets: ['standard'] }, { env: fixture.env, presets: ROUTE_SOURCES });
   const after = await readFile(fixture.patchPath, 'utf8');
-  assert.equal(after.includes('\n'), true);
-  const routeLines = after.split('\r\n').filter(line => /^ {14}agentOptions:$|^ {16}(provider: demo|model: model-a|reasoningEffort: high)$/.test(line));
-  assert.equal(routeLines.length, 4);
-  assert.equal(after.replace(/\r\n/g, '').includes('\n'), false, 'no bare LF was introduced');
+  assert.equal(after.replace(/\r\n/g, '').includes('\n'), false);
+  assert.match(after, /!!js/);
 });
 
-test('the route writer inserts, replaces and removes the block in place', () => {
-  const source = `- id: tool-subagent
-  name: '@deepseek-ai/dsh-tool-subagent'
-  config:
-    provider: spawn
-    toolName: subagent
-- id: tool-subagent-fork
-  name: '@deepseek-ai/dsh-tool-subagent'
-  config:
-    provider: fork
-    toolName: subagent_fork
-`;
-  const inserted = __test.writeToolRoute(source, { provider: 'demo', model: 'model-b' }, '\n');
-  assert.match(inserted, /toolName: subagent\n    agentOptions:\n      provider: demo\n      model: model-b\n- id: tool-subagent-fork/);
-  const replaced = __test.writeToolRoute(inserted, { provider: 'demo', model: 'model-a', reasoningEffort: 'max' }, '\n');
-  assert.equal((replaced.match(/agentOptions/g) ?? []).length, 1);
-  assert.match(replaced, /      provider: demo\n      model: model-a\n      reasoningEffort: max\n/);
-  assert.equal(replaced.includes('model-b'), false);
-  const removed = __test.writeToolRoute(replaced, null, '\n');
-  assert.equal(removed, source);
-  // The fork instance is never touched.
-  assert.equal(inserted.includes('provider: fork'), true);
+test('routing transform handles arbitrary nested preset rows without replacing custom implementations', async () => {
+  const { routePresetPlugins } = await import('../preset-routing.js');
+  const source = [{ id: 'group', name: 'cordis:group', group: true, isolate: { workflowEngine: true }, config: [
+    { id: 'renamed-spawn', name: '@deepseek-ai/dsh-tool-subagent', disabled: { __jsExpr: 'false' }, config: { provider: 'spawn', toolName: 'delegate', maxDepth: 2 } },
+    { id: 'tool-subagent', name: '@vendor/custom-delegation', config: { provider: 'custom' } },
+    { id: 'fork', name: '@local/dsh-subagent-router/tool', config: { provider: 'fork', modelSelection: false } },
+  ] }];
+  const result = routePresetPlugins(source);
+  assert.equal(result[0].config[0].name, ROUTER_MODULE);
+  assert.equal(result[0].config[2].name, ROUTER_MODULE);
+  assert.deepEqual(result[0].config[1], source[0].config[1]);
+  assert.deepEqual(result[0].config[0].config, source[0].config[0].config);
+  assert.equal(source[0].config[0].name, '@deepseek-ai/dsh-tool-subagent');
+  assert.equal(__test.sameExceptManagedFields(source, result), true);
+  assert.equal(__test.presetDrift(result, source).length, 0);
+  const changed = structuredClone(result);
+  changed[0].config[1].name = '@vendor/different';
+  assert.equal(__test.sameExceptManagedFields(source, changed), false);
+  assert.ok(__test.presetDrift(changed, source).some(row => row.path.endsWith('.name')));
 });
-
-

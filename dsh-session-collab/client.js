@@ -9,82 +9,116 @@ window.__ModuleLoader__.load({
 
     const zh = {
       panel: '自主协作',
-      subtitle: '按任务难度排列模型；每个可用模型对应一个难度档位。',
+      title: '候选模型设置',
+      subtitle: '按能力从低到高排列候选模型，设置允许的思考强度、默认强度和默认候选模型。',
       refresh: '刷新',
       refreshing: '刷新中…',
       loading: '正在加载…',
       loadFailed: '加载失败',
-      invalidSnapshot: 'Host 返回的快照不符合 v2 契约，请确认 Host 与 Client 版本一致。',
-      invalidRanking: 'Host 返回的模型排序无效，当前未保存顺序没有被替换。',
+      invalidSnapshot: 'Host 返回的快照不符合 v3 契约，请确认 Host 与 Client 版本一致。',
+      invalidSettings: 'Host 返回的模型设置无效，未保存设置已保留。',
       unknownError: '请求失败，请重试。',
-      active: '可用模型',
-      activeHelp: '从上到下：由简单任务到困难任务。难度档位 1..N 与可用模型一一对应，不会把多个难度折叠到同一个模型。Agent 也可以直接指定这里的一个模型；停用区模型不能被指定。',
-      dragHelp: '拖动模型可调整顺序或在两个区域间移动；也可使用每行的上移、下移、停用和启用按钮。',
-      inactive: '停用模型',
-      inactiveHelp: '这里的模型不会被使用，也不能被 Agent 直接指定。拖回上方可用区或点击启用，可重新加入排序。',
-      noActive: '尚未启用模型。请从下方拖入模型，或点击启用。',
-      noInactive: '没有停用模型。将上方模型拖到这里即可停用。',
-      noModels: 'Host 尚未提供模型名单。刷新后重试；此处不会创建或配置提供方。',
-      dropAtEnd: '拖到这里，放在本区末尾',
-      dropToDisable: '拖到这里停用',
+      candidates: '候选模型',
+      candidatesHelp: '从上到下：能力由低到高，对应能力档位 1..N。选择一个默认候选模型。',
+      dragHelp: '拖动模型调整顺序或加入、移出候选区；也可使用上移、下移、移除和添加按钮。',
+      catalog: '其他模型',
+      catalogHelp: '添加模型后可设置允许的思考强度和默认强度。',
+      noCandidates: '尚无候选模型，请从下方添加。',
+      noCatalog: '没有其他模型。',
+      noModels: 'Host 尚未提供模型名单。刷新后重试；此处不会配置提供方。',
+      dropAtEnd: '拖到这里，放在候选列表末尾',
+      dropToRemove: '拖到这里移出候选列表',
       moveUp: '上移',
       moveDown: '下移',
-      disable: '停用',
-      enable: '启用',
+      remove: '移除',
+      add: '添加',
       draggableModel: '可拖动的模型',
-      position: '位置',
+      position: '能力',
       unavailable: '当前不可用',
-      unavailableHelp: '当前不可用的模型仍可排序、停用或启用；实际使用时以 Host 的可用性检查为准，不会静默改用停用模型。',
-      highestEffort: '默认最高思考强度',
-      effortHelp: '新建协作者时默认使用所选模型支持的最高思考强度，也可在创建时指定该模型支持的某一档；本页只调整模型排序，不切换思考强度。',
+      unavailableHelp: '不可用模型仅保留显示，不能添加或设为默认，也不能用于协作。请检查提供方或移除该候选模型。',
+      allowedEfforts: '允许的思考强度',
+      defaultEffort: '默认强度',
+      defaultCandidate: '默认候选模型',
+      noEffort: '无思考强度设置',
+      effortHelp: '默认强度只能从已勾选的强度中选择。',
+      setupHint: '请添加候选模型并选择默认候选模型后再保存。',
       autoSaveReady: '调整后自动保存',
       saving: '保存中…',
-      saved: '排序已保存',
+      saved: '设置已保存',
       saveFailed: '保存失败',
-      retrySave: '重试保存当前顺序',
+      retrySave: '重试保存当前设置',
       reconciling: '正在读取最新版本并重试…',
-      preserved: '未保存顺序已保留。重试会先读取最新版本，再保存你当前的完整顺序。',
-      conflict: '排序已被其他页面修改，请重试保存当前顺序。',
+      preserved: '未保存设置已保留。重试会先读取最新版本，再保存当前设置。',
+      REVISION_CONFLICT: '设置已被其他页面修改，请重试保存当前设置。',
+      EFFORT_REQUIRED: '每个支持思考强度的候选模型至少需要勾选一档。',
+      EFFORT_UNAVAILABLE: '所选思考强度不受支持，请刷新并调整。',
+      EFFORT_CHANGED: '提供方返回了不同的思考强度，请检查后重试。',
+      MODEL_UNAVAILABLE: '模型当前不可用，请检查提供方或移除该模型。',
+      MODEL_CHANGED: '提供方返回了不同的模型，请检查后重试。',
+      DUPLICATE_MODEL: '候选模型不能重复。',
+      DEFAULT_NOT_CANDIDATE: '默认模型必须在候选列表中。',
+      SETUP_REQUIRED: '请添加候选模型并选择默认候选模型。',
+      archiveBlank: '归档空白会话',
+      archiveBlankConfirm: '再次点击确认归档',
+      archiveBlankDone: '已归档空白会话：',
+      archiveBlankFailed: '失败：',
     };
 
     const en = {
       panel: 'Autonomous Collaboration',
-      subtitle: 'Rank models by task difficulty; each active model gets its own difficulty tier.',
+      title: 'Candidate model settings',
+      subtitle: 'Order candidate models by capability, lowest to highest; set allowed efforts, a default effort and a default candidate.',
       refresh: 'Refresh',
       refreshing: 'Refreshing…',
       loading: 'Loading…',
       loadFailed: 'Loading failed',
-      invalidSnapshot: 'The Host snapshot does not match the v2 contract. Check Host and Client versions.',
-      invalidRanking: 'The Host returned an invalid ranking. Your unsaved order has not been replaced.',
+      invalidSnapshot: 'The Host snapshot does not match the v3 contract. Check Host and Client versions.',
+      invalidSettings: 'The Host returned invalid model settings. Your unsaved settings are preserved.',
       unknownError: 'The request failed. Please retry.',
-      active: 'Active models',
-      activeHelp: 'Top to bottom: simple tasks to difficult tasks. Difficulty tiers 1..N map one-to-one to active models, so a tier never repeats a model. Agents may also name an active model directly; disabled models cannot be selected.',
-      dragHelp: 'Drag models to reorder or move between areas, or use each row’s Move up, Move down, Disable and Enable buttons.',
-      inactive: 'Disabled models',
-      inactiveHelp: 'These models are not used. Drag one back to the active area or choose Enable to use it again.',
-      noActive: 'No active models. Drag a model here from below, or choose Enable.',
-      noInactive: 'No disabled models. Drag an active model here to disable it.',
+      candidates: 'Candidate models',
+      candidatesHelp: 'Top to bottom: lowest to highest capability, numbered 1..N. Choose one default candidate.',
+      dragHelp: 'Drag to reorder, add or remove candidates, or use Move up, Move down, Remove and Add.',
+      catalog: 'Other models',
+      catalogHelp: 'Add a model to set its allowed efforts and default effort.',
+      noCandidates: 'No candidates yet. Add a model from below.',
+      noCatalog: 'No other models.',
       noModels: 'The Host has not provided any models. Refresh to retry; this page does not configure providers.',
-      dropAtEnd: 'Drop here to place at the end of this area',
-      dropToDisable: 'Drop here to disable',
+      dropAtEnd: 'Drop here to append to the candidate list',
+      dropToRemove: 'Drop here to remove from the candidate list',
       moveUp: 'Move up',
       moveDown: 'Move down',
-      disable: 'Disable',
-      enable: 'Enable',
+      remove: 'Remove',
+      add: 'Add',
       draggableModel: 'Draggable model',
-      position: 'Position',
+      position: 'Capability',
       unavailable: 'Currently unavailable',
-      unavailableHelp: 'Unavailable models can still be ranked, disabled or enabled. The Host checks availability at use time; disabled models are never silently substituted.',
-      highestEffort: 'Highest reasoning effort by default',
-      effortHelp: 'New collaborators default to the highest reasoning effort the chosen model supports; creation may name a supported level. This page ranks models and does not change effort.',
+      unavailableHelp: 'Unavailable models stay visible but cannot be added, chosen as default or used. Check the provider or remove the candidate.',
+      allowedEfforts: 'Allowed reasoning efforts',
+      defaultEffort: 'Default effort',
+      defaultCandidate: 'Default candidate',
+      noEffort: 'No reasoning effort',
+      effortHelp: 'The default effort must be one of the checked efforts.',
+      setupHint: 'Add candidates and choose a default candidate before saving.',
       autoSaveReady: 'Changes save automatically',
       saving: 'Saving…',
-      saved: 'Ranking saved',
+      saved: 'Settings saved',
       saveFailed: 'Saving failed',
-      retrySave: 'Retry saving the current order',
+      retrySave: 'Retry saving current settings',
       reconciling: 'Reading the latest version and retrying…',
-      preserved: 'Your unsaved order is preserved. Retry reads the latest revision, then saves your complete current order.',
-      conflict: 'Another page changed the ranking. Retry to save your current order.',
+      preserved: 'Your unsaved settings are preserved. Retry reads the latest revision, then saves your current settings.',
+      REVISION_CONFLICT: 'Another page changed the settings. Retry to save your current settings.',
+      EFFORT_REQUIRED: 'Select at least one effort for each candidate that supports reasoning efforts.',
+      EFFORT_UNAVAILABLE: 'A selected effort is unsupported. Refresh and adjust it.',
+      EFFORT_CHANGED: 'The provider returned a different effort. Check it and retry.',
+      MODEL_UNAVAILABLE: 'A model is unavailable. Check its provider or remove it.',
+      MODEL_CHANGED: 'The provider returned a different model. Check it and retry.',
+      DUPLICATE_MODEL: 'Candidates must not contain duplicate models.',
+      DEFAULT_NOT_CANDIDATE: 'The default model must be a candidate.',
+      SETUP_REQUIRED: 'Add candidates and choose a default candidate.',
+      archiveBlank: 'Archive blank Sessions',
+      archiveBlankConfirm: 'Click again to archive',
+      archiveBlankDone: 'Archived blank Sessions: ',
+      archiveBlankFailed: 'Failed: ',
     };
 
     const css = `
@@ -96,6 +130,7 @@ window.__ModuleLoader__.load({
       .sc-page * { box-sizing: border-box; }
       .sc-content { max-width: 1080px; margin: 0 auto; }
       .sc-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; margin-bottom: 22px; }
+      .sc-header-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
       .sc-header h1 { margin: 0 0 6px; font-size: 23px; line-height: 1.4; font-weight: 650; }
       .sc-muted { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
       .sc-button {
@@ -104,7 +139,7 @@ window.__ModuleLoader__.load({
         font: inherit; cursor: pointer; line-height: 1.4;
       }
       .sc-button:hover:not(:disabled) { border-color: var(--dsw-alias-brand-primary); }
-      .sc-button:focus-visible, .sc-model-row:focus-visible {
+      .sc-button:focus-visible, .sc-model-row:focus-visible, .sc-choice input:focus-visible, .sc-select:focus-visible {
         outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 3px;
       }
       .sc-button:disabled { opacity: .45; cursor: not-allowed; }
@@ -133,6 +168,11 @@ window.__ModuleLoader__.load({
       .sc-badges { margin-top: 6px; }
       .sc-badge { display: inline-block; border: 1px solid var(--dsw-alias-border-l1); border-radius: 5px; padding: 2px 7px; font-size: 11px; line-height: 1.6; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
       .sc-badge-warning { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-label-primary); }
+      .sc-efforts { margin-top: 10px; cursor: default; }
+      .sc-choice { display: inline-flex; align-items: center; gap: 6px; margin: 3px 10px 3px 0; font-size: 12px; }
+      .sc-choice input { accent-color: var(--dsw-alias-brand-primary); }
+      .sc-effort-options { display: flex; flex-wrap: wrap; }
+      .sc-select { font: inherit; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l1); border-radius: 5px; padding: 4px; }
       .sc-controls { flex-shrink: 0; justify-content: flex-end; }
       .sc-drop-zone { margin-top: 10px; border: 1px dashed var(--dsw-alias-border-l1); border-radius: 8px; padding: 12px; text-align: center; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.7; }
       .sc-drop-zone[data-drop-target=true] { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
@@ -153,55 +193,106 @@ window.__ModuleLoader__.load({
     const isRoute = route => route && typeof route.provider === 'string' && route.provider.length > 0
       && typeof route.model === 'string' && route.model.length > 0;
 
-    function parseRanking(value) {
-      if (!value || !Array.isArray(value.active) || !Array.isArray(value.inactive)
-        || !Number.isSafeInteger(value.revision) || value.revision < 0) return null;
-      const seen = new Set();
-      for (const route of [...value.active, ...value.inactive]) {
-        if (!isRoute(route) || seen.has(routeKey(route))) return null;
-        seen.add(routeKey(route));
-      }
-      return {
-        active: value.active.map(routeOnly),
-        inactive: value.inactive.map(routeOnly),
-        revision: value.revision,
-      };
-    }
+    const isEfforts = value => Array.isArray(value)
+      && value.every(item => typeof item === 'string' && item.length > 0)
+      && new Set(value).size === value.length;
+    const candidateOnly = candidate => ({
+      ...routeOnly(candidate), allowedEfforts: candidate.allowedEfforts.slice(),
+      ...(candidate.reasoningEffort ? { reasoningEffort: candidate.reasoningEffort } : {}),
+    });
+    const settingsOnly = value => ({
+      default: value.default ? routeOnly(value.default) : null,
+      candidates: value.candidates.map(candidateOnly), revision: value.revision,
+    });
 
-    function rankingEquals(left, right) {
-      return ['active', 'inactive'].every(zone => left[zone].length === right[zone].length
-        && left[zone].every((route, index) => routeKey(route) === routeKey(right[zone][index])));
-    }
-
-    // Catalog additions are displayed as disabled, never implicitly enabled or saved on load.
-    function includeCatalog(ranking, models) {
-      const seen = new Set([...ranking.active, ...ranking.inactive].map(routeKey));
-      const inactive = ranking.inactive.slice();
-      for (const model of models) {
-        if (isRoute(model) && !seen.has(routeKey(model))) {
-          seen.add(routeKey(model));
-          inactive.push(routeOnly(model));
+    function parseSnapshot(value) {
+      if (!value || value.version !== 3 || !Number.isSafeInteger(value.revision) || value.revision < 0
+        || !Array.isArray(value.candidates) || !Array.isArray(value.catalog)
+        || (value.default !== null && !isRoute(value.default))) return null;
+      for (const [rows, candidate] of [[value.candidates, true], [value.catalog, false]]) {
+        const seen = new Set();
+        for (const row of rows) {
+          if (!isRoute(row) || seen.has(routeKey(row)) || typeof row.available !== 'boolean') return null;
+          seen.add(routeKey(row));
+          if (candidate) {
+            if ((row.available || row.allowedEfforts !== undefined) && !isEfforts(row.allowedEfforts)) return null;
+            if (row.reasoningEffort !== undefined && (typeof row.reasoningEffort !== 'string'
+              || (row.available && !row.allowedEfforts.includes(row.reasoningEffort)))) return null;
+            if (row.available && (!isEfforts(row.supportedEfforts)
+              || row.allowedEfforts.some(effort => !row.supportedEfforts.includes(effort))
+              || (row.supportedEfforts.length > 0 && (!row.allowedEfforts.length || !row.reasoningEffort))
+              || (!row.supportedEfforts.length && row.reasoningEffort !== undefined))) return null;
+          } else if (row.available && !isEfforts(row.efforts)) return null;
         }
       }
-      return { active: ranking.active.slice(), inactive, revision: ranking.revision };
+      if (value.default && !value.candidates.some(row => routeKey(row) === routeKey(value.default))) return null;
+      return { ...value, candidates: value.candidates.map(row => row.available ? row
+        : { ...row, allowedEfforts: (row.allowedEfforts || []).slice() }) };
+    }
+
+    function settingsEquals(left, right) {
+      return (left.default ? routeKey(left.default) : null) === (right.default ? routeKey(right.default) : null)
+        && left.candidates.length === right.candidates.length
+        && left.candidates.every((row, index) => {
+          const other = right.candidates[index];
+          return routeKey(row) === routeKey(other) && row.reasoningEffort === other.reasoningEffort
+            && row.allowedEfforts.length === other.allowedEfforts.length
+            && row.allowedEfforts.every(effort => other.allowedEfforts.includes(effort));
+        });
+    }
+
+    function highestEffort(model, efforts) {
+      if (efforts.includes(model.highestEffort)) return model.highestEffort;
+      return ['max', 'xhigh', 'high', 'medium', 'low', 'minimal'].find(effort => efforts.includes(effort))
+        || efforts[efforts.length - 1];
+    }
+
+    function newCandidate(model) {
+      const allowedEfforts = (model.efforts || []).slice();
+      const reasoningEffort = highestEffort(model, allowedEfforts);
+      return { ...routeOnly(model), allowedEfforts, ...(reasoningEffort ? { reasoningEffort } : {}) };
+    }
+
+    // Catalog updates are read-only; only an explicit add creates candidate settings.
+    function includeCatalog(settings, catalog) {
+      const seen = new Set(settings.candidates.map(routeKey));
+      return { ...settings, catalog: catalog.filter(model => !seen.has(routeKey(model))) };
     }
 
     // Remove and insert as one operation. Drag start never removes an item.
-    function transferRoute(ranking, key, zone, beforeKey = null) {
-      if (zone !== 'active' && zone !== 'inactive') return ranking;
-      const route = [...ranking.active, ...ranking.inactive].find(item => routeKey(item) === key);
-      if (!route || beforeKey === key) return ranking;
-      if (beforeKey !== null && !ranking[zone].some(item => routeKey(item) === beforeKey)) return ranking;
-      const next = {
-        active: ranking.active.filter(item => routeKey(item) !== key),
-        inactive: ranking.inactive.filter(item => routeKey(item) !== key),
-        revision: ranking.revision,
-      };
-      const index = beforeKey === null ? next[zone].length
-        : next[zone].findIndex(item => routeKey(item) === beforeKey);
-      next[zone].splice(index, 0, routeOnly(route));
-      return rankingEquals(ranking, next) ? ranking : next;
+    function transferRoute(settings, catalog, key, zone, beforeKey = null) {
+      if (zone !== 'candidates' && zone !== 'catalog') return settings;
+      const oldIndex = settings.candidates.findIndex(item => routeKey(item) === key);
+      const model = catalog.find(item => routeKey(item) === key);
+      if (beforeKey === key || (oldIndex < 0 && (!model || !model.available || zone !== 'candidates'))
+        || (zone === 'candidates' && beforeKey !== null
+          && !settings.candidates.some(item => routeKey(item) === beforeKey))) return settings;
+      const candidates = settings.candidates.filter(item => routeKey(item) !== key);
+      let defaultCandidate = settings.default;
+      if (zone === 'candidates') {
+        const row = oldIndex < 0 ? newCandidate(model) : settings.candidates[oldIndex];
+        const index = beforeKey === null ? candidates.length : candidates.findIndex(item => routeKey(item) === beforeKey);
+        candidates.splice(index, 0, row);
+        if (!defaultCandidate) defaultCandidate = routeOnly(row);
+      } else if (defaultCandidate && routeKey(defaultCandidate) === key) {
+        const nearest = candidates[Math.min(oldIndex, candidates.length - 1)];
+        defaultCandidate = nearest ? routeOnly(nearest) : null;
+      }
+      const next = { ...settings, candidates, default: defaultCandidate };
+      return settingsEquals(settings, next) ? settings : next;
     }
+
+    function editEffort(candidate, effort, checked) {
+      const allowedEfforts = checked ? [...candidate.allowedEfforts, effort]
+        : candidate.allowedEfforts.filter(item => item !== effort);
+      if (!allowedEfforts.length) return candidate;
+      return { ...candidate, allowedEfforts,
+        reasoningEffort: allowedEfforts.includes(candidate.reasoningEffort)
+          ? candidate.reasoningEffort : highestEffort({}, allowedEfforts) };
+    }
+
+    const canSave = settings => settings && settings.candidates.length > 0 && settings.default
+      && settings.candidates.some(row => routeKey(row) === routeKey(settings.default));
 
     function Icon({ size = 20 }) {
       return h('svg', {
@@ -217,22 +308,23 @@ window.__ModuleLoader__.load({
       };
     }
 
-    function RankingArea({ zone, routes, models, dragging, dropTarget, onStart, onEnd, onOver, onDrop, onMove, t }) {
-      const active = zone === 'active';
+    function RankingArea({ zone, routes, models, defaultCandidate, dragging, dropTarget, onStart, onEnd, onOver, onDrop, onMove, onEdit, onDefault, t }) {
+      const active = zone === 'candidates';
       return h('section', {
         className: 'sc-card', 'aria-labelledby': `sc-${zone}-title`,
         onDragOver: event => onOver(event, zone, null),
         onDrop: event => onDrop(event, zone, null),
       },
       h('header', { className: 'sc-card-header' },
-        h('h2', { id: `sc-${zone}-title` }, t(active ? 'active' : 'inactive'),
+        h('h2', { id: `sc-${zone}-title` }, t(active ? 'candidates' : 'catalog'),
           h('span', { className: 'sc-count' }, routes.length)),
-        h('div', { className: 'sc-muted' }, t(active ? 'activeHelp' : 'inactiveHelp'))),
-      h('ol', { className: 'sc-model-list', 'aria-label': t(active ? 'active' : 'inactive') },
+        h('div', { className: 'sc-muted' }, t(active ? 'candidatesHelp' : 'catalogHelp'))),
+      h('ol', { className: 'sc-model-list', 'aria-label': t(active ? 'candidates' : 'catalog') },
         ...routes.map((route, index) => {
           const key = routeKey(route);
           const model = modelInfo(route, models);
           const name = model.name || route.model;
+          const supportedEfforts = model.supportedEfforts || model.efforts || [];
           const button = (action, onClick, disabled = false) => h('button', {
             key: action, type: 'button', className: 'sc-button sc-small-button',
             disabled, draggable: false, onClick,
@@ -258,22 +350,42 @@ window.__ModuleLoader__.load({
             h('div', { className: 'sc-model-name' }, name),
             h('div', { className: 'sc-muted' }, model.providerName || route.provider),
             h('div', { className: 'sc-badges' },
-              h('span', { className: 'sc-badge' }, t('highestEffort'),
-                model.highestEffort ? ` · ${model.highestEffort}` : ''),
-              !model.available && h('span', { className: 'sc-badge sc-badge-warning' }, t('unavailable')))),
+              !model.available && h('span', { className: 'sc-badge sc-badge-warning' }, t('unavailable'))),
+            active && h('div', { className: 'sc-efforts' },
+              h('label', { className: 'sc-choice' },
+                h('input', { type: 'radio', name: 'sc-default-candidate',
+                  checked: !!defaultCandidate && routeKey(defaultCandidate) === key,
+                  disabled: !model.available, 'aria-label': `${t('defaultCandidate')} · ${name}`,
+                  onChange: () => onDefault(route) }), t('defaultCandidate')),
+              model.available && supportedEfforts.length
+                ? h(React.Fragment, null,
+                  h('div', { className: 'sc-muted' }, t('allowedEfforts')),
+                  h('div', { className: 'sc-effort-options', role: 'group', 'aria-label': `${t('allowedEfforts')} · ${name}` },
+                    ...supportedEfforts.map(effort => h('label', { key: effort, className: 'sc-choice' },
+                      h('input', { type: 'checkbox', checked: route.allowedEfforts.includes(effort),
+                        disabled: route.allowedEfforts.length === 1 && route.allowedEfforts.includes(effort),
+                        title: route.allowedEfforts.length === 1 ? t('EFFORT_REQUIRED') : undefined,
+                        'aria-label': `${t('allowedEfforts')} · ${name} · ${effort}`,
+                        onChange: event => onEdit(key, editEffort(route, effort, event.target.checked)) }), effort))),
+                  h('label', { className: 'sc-choice' }, t('defaultEffort'),
+                    h('select', { className: 'sc-select', value: route.reasoningEffort,
+                      'aria-label': `${t('defaultEffort')} · ${name}`,
+                      onChange: event => onEdit(key, { ...route, reasoningEffort: event.target.value }) },
+                    ...route.allowedEfforts.map(effort => h('option', { key: effort, value: effort }, effort)))))
+                : h('div', { className: 'sc-muted' }, t(model.available ? 'noEffort' : 'unavailable')))),
           h('div', { className: 'sc-controls' }, ...(active ? [
             button('moveUp', () => onMove(key, zone, index > 0 ? routeKey(routes[index - 1]) : null), index === 0),
             button('moveDown', () => onMove(key, zone, routes[index + 2] ? routeKey(routes[index + 2]) : null), index === routes.length - 1),
-            button('disable', () => onMove(key, 'inactive', null)),
-          ] : [button('enable', () => onMove(key, 'active', null))])));
+            button('remove', () => onMove(key, 'catalog', null)),
+          ] : [button('add', () => onMove(key, 'candidates', null), !model.available)])));
         })),
-      !routes.length && h('div', { className: 'sc-empty' }, t(active ? 'noActive' : 'noInactive')),
+      !routes.length && h('div', { className: 'sc-empty' }, t(active ? 'noCandidates' : 'noCatalog')),
       h('div', {
         className: 'sc-drop-zone',
         'data-drop-target': !!dropTarget && dropTarget.zone === zone && dropTarget.beforeKey === null,
         onDragOver: event => onOver(event, zone, null),
         onDrop: event => onDrop(event, zone, null),
-      }, t(active ? 'dropAtEnd' : 'dropToDisable')));
+      }, t(active ? 'dropAtEnd' : 'dropToRemove')));
     }
 
     function Page({ api, t }) {
@@ -286,6 +398,24 @@ window.__ModuleLoader__.load({
       const [dirty, setDirty] = useState(false);
       const [dragging, setDragging] = useState(null);
       const [dropTarget, setDropTarget] = useState(null);
+      // Blank Sessions never appear in the official sidebar, so this page is the only place the
+      // user can archive the empty rows that pile up from abandoned opens.
+      const [blankAction, setBlankAction] = useState({ confirm: false, state: 'idle', text: '' });
+      const archiveBlank = async () => {
+        if (!blankAction.confirm) {
+          setBlankAction({ confirm: true, state: 'idle', text: '' });
+          return;
+        }
+        setBlankAction({ confirm: false, state: 'running', text: '' });
+        try {
+          const value = await api('archive-blank', {});
+          const archived = (value && value.archived) || 0;
+          const failed = Array.isArray(value && value.failed) ? value.failed.length : 0;
+          setBlankAction({ confirm: false, state: 'done', text: `${t('archiveBlankDone')}${archived}${failed ? ` · ${t('archiveBlankFailed')}${failed}` : ''}` });
+        } catch (error) {
+          setBlankAction({ confirm: false, state: 'error', text: (error && error.message) || t('unknownError') });
+        }
+      };
       const tRef = useRef(t);
       tRef.current = t;
       const alive = useRef(false);
@@ -302,40 +432,42 @@ window.__ModuleLoader__.load({
       const dragRef = useRef(null);
       const pumpRef = useRef(null);
 
-      const errorMessage = error => error && typeof error.message === 'string'
-        ? error.message : tRef.current('unknownError');
+      const errorCodes = ['REVISION_CONFLICT', 'EFFORT_REQUIRED', 'EFFORT_UNAVAILABLE', 'EFFORT_CHANGED',
+        'MODEL_UNAVAILABLE', 'MODEL_CHANGED', 'DUPLICATE_MODEL', 'DEFAULT_NOT_CANDIDATE', 'SETUP_REQUIRED'];
+      const errorMessage = error => error && errorCodes.includes(error.code)
+        ? `${error.code}: ${tRef.current(error.code)}${error.message ? ` · ${error.message}` : ''}`
+        : error && typeof error.message === 'string' ? error.message : tRef.current('unknownError');
 
       const decodeSnapshot = value => {
-        const ranking = parseRanking(value && value.ranking);
-        if (!value || value.version !== 2 || !ranking || !Array.isArray(value.models)) {
-          throw new Error(tRef.current('invalidSnapshot'));
-        }
-        return { ...value, ranking, models: value.models.filter(isRoute) };
+        const decoded = parseSnapshot(value);
+        if (!decoded) throw new Error(tRef.current('invalidSnapshot'));
+        return decoded;
       };
 
       // One writer at a time; edits during an in-flight request are coalesced into its successor.
       const pump = useCallback(async () => {
-        if (!alive.current || savingRef.current || reconcilingRef.current || blockedRef.current || !dirtyRef.current) return;
+        if (!alive.current || savingRef.current || reconcilingRef.current || blockedRef.current || !dirtyRef.current || !canSave(draftRef.current)) return;
         const owner = lifetime.current;
         savingRef.current = true;
         setSaveState('saving');
         try {
-          while (alive.current && lifetime.current === owner && dirtyRef.current && !blockedRef.current) {
+          while (alive.current && lifetime.current === owner && dirtyRef.current && !blockedRef.current && canSave(draftRef.current)) {
             const version = editVersion.current;
             const submitted = draftRef.current;
-            const result = await api('ranking', {
-              active: submitted.active.map(routeOnly),
-              inactive: submitted.inactive.map(routeOnly),
+            const result = await api('models', {
               revision: revisionRef.current,
+              default: routeOnly(submitted.default),
+              candidates: submitted.candidates.map(candidateOnly),
             });
             if (!alive.current || lifetime.current !== owner) return;
-            const saved = parseRanking(result);
+            const savedSnapshot = decodeSnapshot(result);
+            const saved = settingsOnly(savedSnapshot);
             if (!saved || saved.revision <= revisionRef.current) {
-              throw new Error(tRef.current('invalidRanking'));
+              throw new Error(tRef.current('invalidSettings'));
             }
             revisionRef.current = saved.revision;
             if (snapshotRef.current) {
-              snapshotRef.current = { ...snapshotRef.current, ranking: saved };
+              snapshotRef.current = savedSnapshot;
               setSnapshot(snapshotRef.current);
             }
             if (editVersion.current === version) {
@@ -353,8 +485,7 @@ window.__ModuleLoader__.load({
         } catch (error) {
           if (!alive.current || lifetime.current !== owner) return;
           blockedRef.current = true;
-          setSaveError(error && error.code === 'REVISION_CONFLICT'
-            ? tRef.current('conflict') : errorMessage(error));
+          setSaveError(errorMessage(error));
           setSaveState('error');
         } finally {
           if (lifetime.current === owner) savingRef.current = false;
@@ -381,11 +512,11 @@ window.__ModuleLoader__.load({
           setSnapshot(next);
           if (reconcile) {
             // A failed call may already have committed. Read its revision without replacing local intent.
-            revisionRef.current = next.ranking.revision;
+            revisionRef.current = next.revision;
             blockedRef.current = false;
             setSaveError('');
-            if (draftRef.current && rankingEquals(draftRef.current, next.ranking)) {
-              draftRef.current = { ...draftRef.current, revision: next.ranking.revision };
+            if (draftRef.current && settingsEquals(draftRef.current, next)) {
+              draftRef.current = { ...draftRef.current, revision: next.revision };
               setDraft(draftRef.current);
               dirtyRef.current = false;
               setDirty(false);
@@ -395,12 +526,12 @@ window.__ModuleLoader__.load({
             }
           } else if (!draftRef.current || (!dirtyRef.current && !savingRef.current
             && startedAtVersion === editVersion.current
-            && next.ranking.revision >= revisionRef.current)) {
-            revisionRef.current = next.ranking.revision;
-            draftRef.current = next.ranking;
-            setDraft(next.ranking);
+            && next.revision >= revisionRef.current)) {
+            revisionRef.current = next.revision;
+            draftRef.current = settingsOnly(next);
+            setDraft(draftRef.current);
           }
-          // Normal refreshes update model metadata, never an in-flight or unsaved ordering.
+          // Normal refreshes update model metadata, never in-flight or unsaved settings.
         } catch (error) {
           if (!alive.current || lifetime.current !== owner || sequence !== loadSequence.current) return;
           setLoadError(errorMessage(error));
@@ -429,21 +560,32 @@ window.__ModuleLoader__.load({
         };
       }, [load]);
 
-      const move = (key, zone, beforeKey = null) => {
-        if (!draftRef.current || !snapshotRef.current) return;
-        const current = includeCatalog(draftRef.current, snapshotRef.current.models);
-        const route = [...current.active, ...current.inactive].find(item => routeKey(item) === key);
-        if (!route) return;
-        const next = transferRoute(current, key, zone, beforeKey);
-        if (next === current) return;
+      const commit = next => {
+        if (!next || next === draftRef.current) return;
         draftRef.current = next;
         editVersion.current += 1;
         dirtyRef.current = true;
         setDraft(next);
         setDirty(true);
-        if (!blockedRef.current && !reconcilingRef.current) setSaveState('saving');
-        void pumpRef.current();
+        if (!blockedRef.current && !reconcilingRef.current) setSaveState(canSave(next) ? 'saving' : 'idle');
       };
+      const move = (key, zone, beforeKey = null) => {
+        if (!draftRef.current || !snapshotRef.current) return;
+        commit(transferRoute(draftRef.current, snapshotRef.current.catalog, key, zone, beforeKey));
+      };
+      const edit = (key, candidate) => {
+        if (!draftRef.current || draftRef.current.candidates.find(row => routeKey(row) === key) === candidate) return;
+        commit({ ...draftRef.current,
+          candidates: draftRef.current.candidates.map(row => routeKey(row) === key ? candidate : row) });
+      };
+      const chooseDefault = route => commit({ ...draftRef.current, default: routeOnly(route) });
+
+      // Debounce user edits; loading and normal refresh never schedule a write.
+      useEffect(() => {
+        if (!dirty || !canSave(draft) || blockedRef.current || reconcilingRef.current) return;
+        const timer = setTimeout(() => { void pumpRef.current(); }, 350);
+        return () => clearTimeout(timer);
+      }, [draft, dirty]);
 
       const endDrag = () => {
         dragRef.current = null;
@@ -452,7 +594,7 @@ window.__ModuleLoader__.load({
       };
       const startDrag = (event, key) => {
         // Buttons remain ordinary keyboard and pointer controls, not drag handles.
-        if (event.target && event.target.closest && event.target.closest('button')) {
+        if (event.target && event.target.closest && event.target.closest('button, input, select, label')) {
           event.preventDefault();
           return;
         }
@@ -478,9 +620,9 @@ window.__ModuleLoader__.load({
         endDrag();
         move(key, zone, beforeKey);
       };
-      const visible = draft && snapshot ? includeCatalog(draft, snapshot.models) : null;
-      const unavailable = visible && [...visible.active, ...visible.inactive]
-        .some(route => !modelInfo(route, snapshot.models).available);
+      const visible = draft && snapshot ? includeCatalog(draft, snapshot.catalog) : null;
+      const unavailable = visible && [...visible.candidates, ...visible.catalog]
+        .some(route => !modelInfo(route, [...snapshot.candidates, ...snapshot.catalog]).available);
       const statusKey = {
         idle: 'autoSaveReady', saving: 'saving', saved: 'saved', error: 'saveFailed', reconciling: 'reconciling',
       }[saveState];
@@ -488,11 +630,21 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'sc-page' }, h('style', null, css),
         h('div', { className: 'sc-content' },
           h('header', { className: 'sc-header' },
-            h('div', null, h('h1', null, t('panel')), h('div', { className: 'sc-muted' }, t('subtitle'))),
-            h('button', {
-              type: 'button', className: 'sc-button', disabled: loading,
-              onClick: () => { void load(); },
-            }, t(loading ? 'refreshing' : 'refresh'))),
+            h('div', null, h('h1', null, t('title')), h('div', { className: 'sc-muted' }, t('subtitle'))),
+            h('div', { className: 'sc-header-actions' },
+              blankAction.text && h('div', {
+                className: blankAction.state === 'error' ? 'sc-save-status' : 'sc-muted',
+                role: 'status', 'aria-live': 'polite',
+              }, blankAction.text),
+              h('button', {
+                type: 'button', className: 'sc-button sc-small-button',
+                disabled: loading || blankAction.state === 'running',
+                onClick: () => { void archiveBlank(); },
+              }, t(blankAction.confirm ? 'archiveBlankConfirm' : 'archiveBlank')),
+              h('button', {
+                type: 'button', className: 'sc-button', disabled: loading,
+                onClick: () => { void load(); },
+              }, t(loading ? 'refreshing' : 'refresh')))),
           loadError && h('div', { className: 'sc-alert', role: 'alert' },
             h('div', { className: 'sc-alert-title' }, t('loadFailed')),
             h('div', null, loadError)),
@@ -508,17 +660,18 @@ window.__ModuleLoader__.load({
             : h(React.Fragment, null,
               h('div', { className: 'sc-savebar' },
                 h('div', {
-                  className: 'sc-save-status', role: 'status', 'aria-live': 'polite', 'aria-atomic': true,
+                  className: canSave(draft) ? 'sc-save-status' : 'sc-save-status sc-muted',
+                  role: 'status', 'aria-live': 'polite', 'aria-atomic': true,
                   'data-state': saveState,
-                }, t(statusKey)),
+                }, t(!canSave(draft) ? 'setupHint' : statusKey)),
                 h('div', { className: 'sc-muted' }, t('effortHelp'))),
               visible && h(React.Fragment, null,
                 h('p', { id: 'sc-drag-help', className: 'sc-instructions sc-muted' }, t('dragHelp')),
-                !visible.active.length && !visible.inactive.length
+                !visible.candidates.length && !visible.catalog.length
                   && h('div', { className: 'sc-empty' }, t('noModels')),
-                ...['active', 'inactive'].map(zone => h(RankingArea, {
-                  key: zone, zone, routes: visible[zone], models: snapshot.models, dragging, dropTarget,
-                  onStart: startDrag, onEnd: endDrag, onOver: over, onDrop: drop, onMove: move, t,
+                ...['candidates', 'catalog'].map(zone => h(RankingArea, {
+                  key: zone, zone, routes: visible[zone], models: [...snapshot.candidates, ...snapshot.catalog], defaultCandidate: draft.default, dragging, dropTarget,
+                  onStart: startDrag, onEnd: endDrag, onOver: over, onDrop: drop, onMove: move, onEdit: edit, onDefault: chooseDefault, t,
                 })),
                 unavailable && h('p', { className: 'sc-muted' }, t('unavailableHelp'))))));
     }

@@ -1,9 +1,11 @@
 import path from 'node:path';
 import { applyTargets, getSnapshot, TargetError } from './compaction-patch.js';
 import { readUpstreamPresets } from './preset-baseline.js';
+import { installRouter } from './router-host.js';
+import { createCombinedSaver } from './combined-save.js';
 
 export const name = 'compaction-targets';
-export const inject = ['connection', 'agentPresets'];
+export const inject = ['connection', 'agentPresets', 'storageDomain', 'llm'];
 
 const ROUTE = '/api/compaction-targets';
 
@@ -37,7 +39,8 @@ function errorResponse(error) {
   }, 500);
 }
 
-export function apply(ctx) {
+export async function apply(ctx) {
+  const router = await installRouter(ctx);
   function profilePatchPath() {
     try {
       const editor = ctx.get('configEditor');
@@ -102,6 +105,21 @@ export function apply(ctx) {
     }
     return presets;
   }
+
+  const saveAll = createCombinedSaver({
+    router,
+    applyCompaction: async (body, extra = {}) => applyTargets(body, { ...patchOptions(await presetCatalog()), ...extra }),
+    snapshotRouting: async () => ({ settings: await router.snapshot(), ...await router.catalog() }),
+  });
+  ctx.connection.fetch.register({
+    path: '/api/agent-control-center', methods: ['POST'], requestBody: 'buffered',
+    async fetch(request) {
+      let body;
+      try { body = await request.json(); }
+      catch { return jsonResponse({ ok: false, error: { code: 'INVALID_JSON', message: 'Save request must be JSON.' } }, 400); }
+      return jsonResponse(await saveAll(body));
+    },
+  });
 
   const route = {
     path: ROUTE,

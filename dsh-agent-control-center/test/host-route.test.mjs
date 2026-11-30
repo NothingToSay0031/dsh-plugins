@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { apply } from '../index.js';
@@ -42,7 +41,11 @@ test('host route registration is read-only at boot and GET reads the profile', a
   try {
     process.env.DSH_PROFILE_DIR = profile;
     process.env.DSH_HOME = home;
+    let stored = { version: 1, revision: 0, default: null, tiers: [] };
     const ctx = {
+      storageDomain: { open: async () => ({ global: { get: () => stored, set: async next => { stored = structuredClone(next); } } }) },
+      llm: { listProviders: () => [] },
+      provide(name, value) { this[name] = value; },
       get(name) {
         return name === 'configEditor' ? { documentPath: patchPath } : undefined;
       },
@@ -59,12 +62,11 @@ test('host route registration is read-only at boot and GET reads the profile', a
         },
       },
     };
-    apply(ctx);
+    await apply(ctx);
     assert.equal(routeRef.route.path, '/api/compaction-targets');
     assert.deepEqual(routeRef.route.methods, ['GET', 'POST']);
     assert.equal(await readFile(patchPath, 'utf8'), text);
-    assert.equal(existsSync(`${patchPath}.bak-compaction-targets`), false);
-    assert.equal(existsSync(path.join(home, 'compaction-targets.json')), false);
+    assert.deepEqual(await readdir(home), []);
 
     const response = await routeRef.route.fetch(new Request('http://127.0.0.1:8155/api/compaction-targets'));
     assert.equal(response.status, 200);
@@ -72,7 +74,7 @@ test('host route registration is read-only at boot and GET reads the profile', a
     assert.equal(payload.models.length, 1);
     assert.equal(payload.models[0].model, 'model-a');
     assert.equal(await readFile(patchPath, 'utf8'), text);
-    assert.equal(existsSync(`${patchPath}.bak-compaction-targets`), false);
+    assert.deepEqual(await readdir(home), []);
   } finally {
     if (oldProfile === undefined) delete process.env.DSH_PROFILE_DIR;
     else process.env.DSH_PROFILE_DIR = oldProfile;

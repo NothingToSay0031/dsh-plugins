@@ -1,13 +1,19 @@
 {
   "name": "@local/dsh-compaction-targets",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Edit per-model compaction points and the subagent default route in the DSH desktop profile; the generated preset rows live in the home layer.",
+  "description": "Unified per-model compaction points and live subagent candidate models, default route and reasoning efforts.",
+  "dependencies": { "zod": "^4.1.0" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check index.js && node --check compaction-patch.js && node --check preset-routing.js && node --check router-contracts.js && node --check router-core.js && node --check router-host.js && node --check tool.js && node --check client.js"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./tool": "./tool.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
@@ -15,6 +21,12 @@
     "index.js",
     "compaction-patch.js",
     "preset-baseline.js",
+    "preset-routing.js",
+    "router-contracts.js",
+    "router-core.js",
+    "router-host.js",
+    "combined-save.js",
+    "tool.js",
     "client.js",
     "cordis.patch.yml",
     "vendor/js-yaml.cjs",

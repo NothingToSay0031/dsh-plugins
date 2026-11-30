@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute, win32 } from 'node:path';
-import { PROJECTION, receiptFold, routeKey, rankingSchema, validateDifficulty, difficultyIndex, highestReasoningEffort } from './contracts.js';
+import { PROJECTION, receiptFold, routeKey, saveModelsSchema, validateCapability, allowedEffortsFor, highestReasoningEffort } from './contracts.js';
 
 export class CollabError extends Error {
   constructor(code, message) { super(message); this.name = 'CollabError'; this.code = code; }
@@ -50,7 +50,9 @@ export class Collaboration {
   constructor(ctx, domain, options = {}) {
     this.ctx = ctx; this.domain = domain; this.requests = domain.table('requests');
     this.locks = new Map(); this.inflight = new Set(); this.handles = new Map(); this.stopping = false;
-    this.createdLimit = options.createdLimit ?? 24; this.perMinute = options.perMinute ?? 40;
+    // createdLimit is a soft threshold, not a cap: creation is never refused for count.
+    // Above it, create results carry a reminder to archive or reuse; archived targets do not count.
+    this.createdLimit = options.createdLimit ?? 64; this.perMinute = options.perMinute ?? 40;
     this.catalogCache = null;
     this.shutdown = new AbortController();
     // Acceptance evidence for a closed target lives in that Session's log, and
@@ -95,74 +97,108 @@ export class Collaboration {
   }
   livePeers() { return this.ctx.agents.list().filter(a => this.ordinary(a) && !this.archived(a.id)); }
   settings() { return clone(this.domain.global.get()); }
-  ranking() {
-    const s = this.settings();
-    if (s.version !== 2) fail('NOT_READY', 'The model ladder is still initializing');
-    return { active: s.active, inactive: s.inactive, revision: s.revision };
+  /**
+   * The user's candidate model settings: ordered candidates, allowed efforts and one default.
+   * @returns the stored settings once migration has run.
+   */
+  modelSettings() {
+    const stored = this.settings();
+    if (stored.version !== 3) fail('NOT_READY', 'The candidate models are still initializing');
+    return { candidates: stored.candidates, default: stored.default, revision: stored.revision };
   }
+  /**
+   * Every model the Host currently advertises, with the efforts it accepts.
+   *
+   * The user's page adds candidates from this list, so each model's capabilities resolve once
+   * per cache window instead of on every keystroke.
+   */
   async catalog(force = false) {
     const providers = this.ctx.llm.listProviders();
-    const providerSignature = providers.map(p => p.id).sort().join('\n');
+    const providerSignature = providers.map(provider => provider.id).sort().join('\n');
     if (!force && this.catalogCache && this.catalogCache.providerSignature === providerSignature && this.catalogCache.expires > Date.now()) return clone(this.catalogCache.rows);
-    const rows = [], failures = [];
+    const rows = [];
     for (const provider of providers) {
-      try {
-        for (const model of await this.ctx.llm.listModels(provider.id)) {
-          rows.push({ provider: provider.id, model: model.id, name: model.name || model.id, providerName: provider.name, available: true });
-        }
-      } catch (error) { failures.push({ provider: provider.id, error: String(error) }); }
+      let models;
+      try { models = await this.ctx.llm.listModels(provider.id); } catch { continue; }
+      for (const model of models) {
+        let info, efforts = [];
+        try {
+          info = await this.ctx.llm.resolveModelInfo(provider.id, model.id);
+          efforts = (info?.reasoning?.efforts ?? []).map(level => level.id);
+        } catch { /* Listed but unresolvable: the page keeps it addable and reports no efforts. */ }
+        rows.push({ provider: provider.id, model: model.id, name: info?.name || model.name || model.id, providerName: provider.name || provider.id, available: info !== undefined, efforts });
+      }
     }
-    const unique = [...new Map(rows.map(r => [routeKey(r), r])).values()];
-    this.catalogCache = { rows: unique, failures, providerSignature, expires: Date.now() + 30000 };
+    const unique = [...new Map(rows.map(row => [routeKey(row), row])).values()];
+    this.catalogCache = { rows: unique, providerSignature, expires: Date.now() + 30000 };
     return clone(unique);
   }
-  async initialModels() {
-    const catalog = await this.catalog();
-    await this.serial('ranking', async () => {
-      const old = this.settings();
-      if (old.version === 1) {
-        const initial = old.modelsConfigured ? old.allowedModels : catalog.map(({ provider, model }) => ({ provider, model }));
-        const active = [...new Map(initial.map(r => [routeKey(r), r])).values()];
-        const activeKeys = new Set(active.map(routeKey));
-        await this.domain.global.set({ version: 2, active, inactive: catalog.filter(r => !activeKeys.has(routeKey(r))).map(({ provider, model }) => ({ provider, model })), revision: 1 });
-      } else if (old.revision === 0 && !old.active.length && !old.inactive.length) {
-        await this.domain.global.set({ version: 2, active: catalog.map(({ provider, model }) => ({ provider, model })), inactive: [], revision: 1 });
+  async supportedEfforts(provider, model, signal) {
+    try { const info = await this.ctx.llm.resolveModelInfo(provider, model, signal); return (info?.reasoning?.efforts ?? []).map(level => level.id); } catch { return []; }
+  }
+  /** Resolve one route to its exact call config, reporting failure as a selectable-model error. */
+  async resolvedCallConfig(route, signal) {
+    try { return await this.ctx.llm.resolveCallConfig(route, signal); }
+    catch (error) { fail('MODEL_UNAVAILABLE', `${route.provider}/${route.model} could not be resolved: ${error instanceof Error ? error.message : String(error)}`); }
+  }
+  highestEffort(efforts) {
+    if (!efforts.length) return undefined;
+    try { return highestReasoningEffort({ reasoning: { efforts: efforts.map(id => ({ id })) } }); } catch { return efforts.at(-1); }
+  }
+  /**
+   * One-time migration into candidate settings.
+   *
+   * A V2 ladder becomes its active models in the same order, and each candidate gets its
+   * concrete allowed efforts plus default effort, so the page shows real choices instead of the
+   * old implicit "highest supported level" rule. A V1 allow-list migrates the same way.
+   */
+  async initialize() {
+    const catalog = await this.catalog(true);
+    await this.serial('settings', async () => {
+      const stored = this.settings();
+      if (stored.version === 3) return;
+      const routes = stored.version === 1 ? (stored.modelsConfigured ? stored.allowedModels : catalog) : stored.active;
+      const unique = [...new Map(routes.map(route => [routeKey(route), { provider: route.provider, model: route.model }])).values()];
+      const candidates = [];
+      for (const route of unique) {
+        const efforts = await this.supportedEfforts(route.provider, route.model);
+        const defaultEffort = this.highestEffort(efforts);
+        candidates.push({ ...route, allowedEfforts: efforts, ...(defaultEffort === undefined ? {} : { reasoningEffort: defaultEffort }) });
       }
+      await this.domain.global.set({ version: 3, revision: (stored.revision ?? 0) + 1, default: candidates.length ? { provider: candidates[0].provider, model: candidates[0].model } : null, candidates });
     });
-    return this.syncModels(catalog);
+    return this.modelSettings();
   }
-  async syncModels(catalog) {
-    const rows = catalog ?? await this.catalog();
-    return this.serial('ranking', async () => {
-      const current = this.ranking();
-      const advertised = new Set(rows.map(routeKey));
-      const providers = new Set(this.ctx.llm.listProviders().map(p => p.id));
-      const failed = new Set((this.catalogCache?.failures ?? []).map(f => f.provider));
-      // Only the current DSH catalog is a source of selectable routes. Old settings are not another provider directory.
-      // A failed listing is not an authoritative removal: preserve those entries until that provider can be queried.
-      const keep = r => advertised.has(routeKey(r)) || (providers.has(r.provider) && failed.has(r.provider));
-      const active = current.active.filter(keep), inactive = current.inactive.filter(keep);
-      const known = new Set([...active, ...inactive].map(routeKey));
-      const fresh = rows.filter(r => !known.has(routeKey(r))).map(({ provider, model }) => ({ provider, model }));
-      if (!fresh.length && active.length === current.active.length && inactive.length === current.inactive.length) return current;
-      const next = { active, inactive: [...inactive, ...fresh], revision: current.revision + 1 };
-      await this.domain.global.set({ version: 2, ...next }); return next;
-    });
-  }
-  /** User-only ordering entry point; no Agent tool can enable, disable, or reorder models. */
-  async saveRanking(input) {
-    const parsed = rankingSchema.parse(input);
-    const catalog = await this.catalog();
-    await this.syncModels(catalog);
-    return this.serial('ranking', async () => {
-      const current = this.ranking();
-      if (current.revision !== parsed.revision) fail('REVISION_CONFLICT', 'Model ranking revision conflict. Reload the latest revision and retry your order.');
-      const keys = [...parsed.active, ...parsed.inactive].map(routeKey);
-      if (new Set(keys).size !== keys.length) fail('DUPLICATE_MODEL', 'A model must appear in exactly one position');
-      const existing = new Set([...current.active, ...current.inactive].map(routeKey));
-      if (keys.length !== existing.size || keys.some(k => !existing.has(k))) fail('INVALID_RANKING', 'Ranking must preserve all known models; move unused models to the inactive section');
-      const next = { active: parsed.active, inactive: parsed.inactive, revision: current.revision + 1 };
-      await this.domain.global.set({ version: 2, ...next }); return next;
+  /**
+   * Save the user's candidate list.
+   *
+   * Validation follows the dispatch console: every candidate must resolve to exactly its own
+   * provider/model/effort, the default must be one of the candidates, and a stale revision is
+   * refused instead of overwriting another page's save.
+   */
+  async saveModels(input) {
+    const parsed = saveModelsSchema.parse(input);
+    return this.serial('settings', async () => {
+      const current = this.modelSettings();
+      if (current.revision !== parsed.revision) fail('REVISION_CONFLICT', 'The candidate models were changed elsewhere. Reload before saving; your draft has not been saved.');
+      if (parsed.revision === Number.MAX_SAFE_INTEGER) fail('REVISION_EXHAUSTED', 'The settings revision cannot be incremented safely.');
+      const keys = parsed.candidates.map(routeKey);
+      if (new Set(keys).size !== keys.length) fail('DUPLICATE_MODEL', 'Each candidate provider/model must appear only once');
+      if (!keys.includes(routeKey(parsed.default))) fail('DEFAULT_NOT_CANDIDATE', 'Choose the default model from the candidate models');
+      for (const candidate of parsed.candidates) {
+        if (!this.ctx.llm.listProviders().some(provider => provider.id === candidate.provider)) fail('MODEL_UNAVAILABLE', `Provider "${candidate.provider}" is unavailable.`);
+        const supported = await this.supportedEfforts(candidate.provider, candidate.model);
+        if (supported.length && !candidate.allowedEfforts.length) fail('EFFORT_REQUIRED', `Choose the allowed efforts and a default effort for ${candidate.provider}/${candidate.model}.`);
+        for (const effort of candidate.allowedEfforts) {
+          if (!supported.includes(effort)) fail('EFFORT_UNAVAILABLE', `"${effort}" is not supported by ${candidate.provider}/${candidate.model}.`);
+        }
+        const resolved = await this.resolvedCallConfig({ provider: candidate.provider, model: candidate.model, ...(candidate.reasoningEffort === undefined ? {} : { reasoningEffort: candidate.reasoningEffort }) });
+        if (resolved.provider !== candidate.provider || resolved.model !== candidate.model) fail('MODEL_CHANGED', `The provider resolved a different model for ${candidate.provider}/${candidate.model}.`);
+        if (resolved.reasoningEffort !== candidate.reasoningEffort) fail('EFFORT_CHANGED', `The provider resolved a different effort for ${candidate.provider}/${candidate.model}.`);
+      }
+      const next = { version: 3, revision: parsed.revision + 1, default: parsed.default, candidates: parsed.candidates };
+      await this.domain.global.set(next);
+      return clone(next);
     });
   }
   async namesFor(ids) {
@@ -184,6 +220,100 @@ export class Collaboration {
     return names;
   }
   async sessionName(id, fallback = '未命名会话') { return (await this.namesFor([id])).get(id) || fallback; }
+  /**
+   * Session ids the Host lists as blank: created for a conversation that never
+   * received a turn. They carry no title and no content, so discovery hides them
+   * by default rather than listing one ambiguous "未命名会话" per abandoned open.
+   * @returns the blank identities, or none when this Host cannot report them.
+   */
+  async blankIds() {
+    const controller = this.ctx.sessionController;
+    if (!controller || typeof controller.list !== 'function') return new Set();
+    try {
+      const value = await controller.list({}, this.shutdown.signal);
+      return new Set((value?.items ?? []).filter(item => item?.blank === true).map(item => item.sessionId));
+    } catch {
+      // An unreadable projection cache must not fail discovery; unknown rows stay visible.
+      return new Set();
+    }
+  }
+  /**
+   * Archive the Sessions that never received a turn.
+   *
+   * The official sidebar hides blank Sessions, so the user has no other way to remove those
+   * empty rows. This owner-only action is exposed on the settings page; a live Session is
+   * skipped because an open empty tab is still one the user may start using.
+   */
+  async archiveBlank() {
+    const controller = this.ctx.sessionController;
+    if (!controller || typeof controller.list !== 'function') fail('UNSUPPORTED', 'This Host cannot list Sessions');
+    const value = await controller.list({}, this.shutdown.signal);
+    const archived = [], failed = [];
+    for (const item of value?.items ?? []) {
+      const id = item?.sessionId;
+      if (!id || item.blank !== true || this.archived(id) || this.ctx.agents.get(id) !== undefined) continue;
+      try { await this.ctx.workspaceRegistry.archiveSession(id); archived.push(id); }
+      catch (error) { failed.push({ sessionId: id, error: error instanceof Error ? error.message : String(error) }); }
+    }
+    return { archived: archived.length, failed };
+  }
+  /**
+   * Archive one collaborator the calling Session created.
+   *
+   * Ownership is the durable create record, which pruning never removes. The
+   * target is addressed without waking it: a closed collaborator archives from
+   * persistence alone. The Host's activity gate refuses a running collaborator
+   * (a turn waiting for an approval or an answer included); this tool reports
+   * that refusal instead of forcing a stop. Retrying an already archived
+   * collaborator resolves idempotently, even though discovery hides it.
+   */
+  async archive(agent, input) {
+    this.assertLive(agent);
+    const owned = [...this.requests.entries()].map(([, record]) => record)
+      .filter(record => record.kind === 'create' && record.from === agent.id && record.state === 'created');
+    const notCreator = () => fail('NOT_CREATOR', 'Only the Session that created a collaborator can archive it');
+    let sessionId, name;
+    if (input.session_id !== undefined) {
+      sessionId = text(input.session_id, 'session_id', 200);
+      const row = this.routingRows().find(item => item.sessionId === sessionId) ?? await this.closedCandidateById(sessionId);
+      if (row) name = row.name;
+      else if (this.archived(sessionId)) {
+        if (!owned.some(record => record.to === sessionId)) notCreator();
+        return { sessionId, name: await this.sessionName(sessionId), status: 'already-archived' };
+      } else fail('TARGET_NOT_FOUND', 'No Session matches that Session id');
+    } else {
+      const expected = text(input.name, 'name', 100);
+      const candidates = [
+        ...this.routingRows().filter(row => nameKey(row.name) === nameKey(expected)),
+        ...(await this.closedCandidates(expected)),
+      ];
+      if (candidates.length > 1) {
+        const labels = candidates.map(row => `${row.name} · ${row.workspaceTitle || '未归属工作区'} · ${row.status} · ${row.sessionId.slice(-8)}`);
+        fail('AMBIGUOUS_TARGET', `Several Sessions share this name; archive by session_id. Candidates: ${labels.join('; ')}`);
+      }
+      if (candidates.length === 1) { sessionId = candidates[0].sessionId; name = candidates[0].name; }
+      else {
+        // A retry after a successful archive stays idempotent: the archived row is hidden from discovery.
+        const archivedOwned = owned.filter(record => this.archived(record.to));
+        const names = await this.namesFor(archivedOwned.map(record => record.to));
+        const match = archivedOwned.find(record => nameKey(names.get(record.to)) === nameKey(expected));
+        if (!match) fail('TARGET_NOT_FOUND', 'No Session matches that exact name');
+        return { sessionId: match.to, name: names.get(match.to), status: 'already-archived' };
+      }
+    }
+    const live = this.ctx.agents.get(sessionId);
+    if (live) { if (!this.ordinary(live)) fail('NOT_INDEPENDENT', 'Use the existing Subagent tools for parent/child Agents'); }
+    else await this.assertIndependentTarget(sessionId);
+    if (!owned.some(record => record.to === sessionId)) notCreator();
+    if (this.archived(sessionId)) return { sessionId, name: name ?? await this.sessionName(sessionId), status: 'already-archived' };
+    try { await this.ctx.workspaceRegistry.archiveSession(sessionId); }
+    catch (error) {
+      if (error?.name === 'WorkspaceActiveSessionError') fail('PEER_ACTIVE', `The collaborator is still active (${(error.activity ?? []).map(item => item.kind).join(', ') || 'running'}); let it finish or ask the user to stop it, then archive again`);
+      if (error?.name === 'WorkspaceUnknownSessionError') fail('TARGET_NOT_FOUND', 'The collaborator no longer exists');
+      fail('ARCHIVE_FAILED', `The collaborator could not be archived: ${error?.message ?? error}`);
+    }
+    return { sessionId, name: name ?? await this.sessionName(sessionId), status: 'archived' };
+  }
   /** Wake a persisted but closed Session through the public Session Controller, then re-read the live Agent. */
   async resume(sessionId) {
     if (this.archived(sessionId)) fail('ARCHIVED', 'Archived Sessions do not participate in autonomous collaboration');
@@ -201,18 +331,22 @@ export class Collaboration {
     if (!target) fail('RESUME_FAILED', 'The closed Session did not become live; it may be open in another DSH instance');
     return target;
   }
-  /** Persisted Sessions that are not live, as routing rows. Bounded to recent records. */
+  /** All persisted independent Sessions that are not loaded; never wake them for discovery. */
   async closedRows() {
     if (!this.ctx.sessionQuery || typeof this.ctx.sessionQuery.listSessions !== 'function') return [];
     const records = await this.ctx.sessionQuery.listSessions();
-    const closed = records.filter(record => record.header?.origin !== 'subagent' && !record.live && !this.ctx.agents.get(record.header.id) && !this.archived(record.header.id))
-      .sort((left, right) => right.header.createdAt - left.header.createdAt).slice(0, 200);
+    const closed = records.filter(record => record.header?.origin !== 'subagent' && !this.ctx.agents.get(record.header.id) && !this.archived(record.header.id))
+      .sort((left, right) => right.header.createdAt - left.header.createdAt || left.header.id.localeCompare(right.header.id));
     if (!closed.length) return [];
-    const names = await this.namesFor(closed.map(record => record.header.id));
+    // Keep title observations bounded even when the history contains thousands of Sessions.
+    const names = new Map();
+    for (let offset = 0; offset < closed.length; offset += MAX_LOG_READS) {
+      for (const [id, title] of await this.namesFor(closed.slice(offset, offset + MAX_LOG_READS).map(record => record.header.id))) names.set(id, title);
+    }
     const workspaces = this.ctx.workspaceRegistry.list();
     return closed.map(record => {
       const cwd = record.header.cwd ?? '';
-      const match = workspaces.find(row => cwd && (nameKey(cwd) === nameKey(row.path) || nameKey(cwd).startsWith(nameKey(row.path) + '\\')));
+      const match = workspaces.find(row => row.sessionIds.includes(record.header.id));
       return { sessionId: record.header.id, name: names.get(record.header.id) || '未命名会话', workspaceId: match?.id ?? null, workspaceTitle: match?.title ?? '', workspacePath: match?.path ?? '', cwd, status: 'closed' };
     });
   }
@@ -265,26 +399,39 @@ export class Collaboration {
   }
   async discover(agent, input = {}) {
     this.assertLive(agent);
-    const query = nameKey(input.query), workspace = await this.workspaceSelector(input.workspace);
-    const all = this.annotateNames(await this.targetRows(agent));
+    const offset = input.offset ?? 0, limit = input.limit ?? 20;
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 100) fail('INVALID_INPUT', 'offset must be a non-negative safe integer and limit must be between 1 and 100');
+    const query = nameKey(input.query), workspace = input.session_id ? undefined : await this.workspaceSelector(input.workspace);
+    const byId = new Map((await this.closedRows()).map(row => [row.sessionId, row]));
+    // Re-read live rows after the cold observations so a newly opened Session wins.
+    for (const row of await this.targetRows(agent)) byId.set(row.sessionId, row);
+    // Blank rows are tagged before naming so they stay identifiable, but names are counted
+    // only among rows a caller can see: an abandoned open cannot make a visible Session's
+    // name look duplicated.
+    const blanks = await this.blankIds();
+    const rows = [...byId.values()]
+      .filter(row => row.sessionId !== agent.id && !this.archived(row.sessionId))
+      .map(row => blanks.has(row.sessionId) ? { ...row, status: 'blank' } : row)
+      .sort((left, right) => left.sessionId.localeCompare(right.sessionId));
     let sessions;
+    // Names are counted inside what a caller can see; a hidden blank row is not a peer.
+    const visible = rows.filter(row => row.status !== 'blank');
+    const named = this.annotateNames(visible);
     if (input.session_id) {
-      // An explicit id is exact: name, query and workspace filters do not apply.
+      // An explicit id is exact — including a blank Session — and ignores the other selectors.
       const id = text(input.session_id, 'session_id', 200);
-      sessions = all.filter(row => row.sessionId === id);
-      // Closed Sessions are addressable by id too, without needing a readable title.
-      if (!sessions.length) { const closed = await this.closedCandidateById(id); if (closed) sessions = [closed]; }
+      const annotated = new Map(named.map(row => [row.sessionId, row]));
+      sessions = rows.filter(row => row.sessionId === id).map(row => annotated.get(row.sessionId) ?? row);
     } else {
-      sessions = all.filter(row => (!input.name || nameKey(row.name) === nameKey(input.name))
-        && this.matchesWorkspace(row, workspace) && (!query || JSON.stringify(row).toLowerCase().includes(query)));
-      // A closed Session is addressable too; listing it here makes name resolution possible before the wake.
-      if (input.name && !sessions.length) sessions.push(...(await this.closedCandidates(input.name, workspace ?? undefined)));
+      sessions = named.filter(row => (!input.name || nameKey(row.name) === nameKey(input.name))
+        && this.matchesWorkspace(row, workspace) && (!query || nameKey(JSON.stringify(row)).includes(query)));
     }
     this.assertLive(agent);
     const result = {
-      sessions: sessions.slice(0, 80).map(row => ({ sessionId: row.sessionId, name: row.name, ...(row.workspaceTitle ? { workspace: row.workspaceTitle } : {}), ...(row.needsDisambiguation ? { ambiguous: true } : {}) })),
+      sessions: sessions.slice(offset, offset + limit).map(row => ({ sessionId: row.sessionId, name: row.name, status: row.status, ...(row.workspaceTitle ? { workspace: row.workspaceTitle } : {}), ...(row.needsDisambiguation ? { ambiguous: true } : {}) })),
+      total: sessions.length, offset, limit,
+      nextOffset: offset + limit < sessions.length ? offset + limit : null,
     };
-    if (sessions.length > 80) result.truncated = true;
     if (input.include_workspaces) {
       const workspaces = this.workspaceRows(), counts = new Map();
       for (const workspace of workspaces) counts.set(nameKey(workspace.title), (counts.get(nameKey(workspace.title)) ?? 0) + 1);
@@ -367,66 +514,83 @@ export class Collaboration {
   }
   async models(agent, input = {}) {
     this.assertLive(agent);
-    const ranking = await this.syncModels();
-    const metadata = new Map((await this.catalog()).map(r => [routeKey(r), r]));
-    const active = [];
-    for (let rank = 0; rank < ranking.active.length; rank++) {
-      const route = ranking.active[rank];
-      try {
-        const info = await this.ctx.llm.resolveModelInfo(route.provider, route.model);
-        const efforts = (info?.reasoning?.efforts ?? []).map(level => level.id);
-        active.push({ model: `${route.provider}/${route.model}`, name: info.name || metadata.get(routeKey(route))?.name || route.model, difficulty: rank + 1, ...(input.include_efforts && efforts.length ? { efforts } : {}) });
-      } catch {
-        active.push({ model: `${route.provider}/${route.model}`, name: metadata.get(routeKey(route))?.name || route.model, difficulty: rank + 1, available: false });
-      }
+    const settings = this.modelSettings(), rows = [];
+    for (let index = 0; index < settings.candidates.length; index++) {
+      const candidate = settings.candidates[index];
+      const isDefault = settings.default !== null && routeKey(settings.default) === routeKey(candidate);
+      const label = `${candidate.provider}/${candidate.model}`, capability = index + 1;
+      let info;
+      try { info = await this.ctx.llm.resolveModelInfo(candidate.provider, candidate.model); }
+      catch { rows.push({ model: label, name: candidate.model, capability, ...(isDefault ? { default: true } : {}), available: false }); continue; }
+      const supported = (info?.reasoning?.efforts ?? []).map(level => level.id);
+      const efforts = allowedEffortsFor(candidate, supported);
+      const defaultEffort = efforts.length ? (candidate.reasoningEffort ?? this.highestEffort(efforts)) : undefined;
+      rows.push({ model: label, name: info?.name || candidate.model, capability, ...(isDefault ? { default: true } : {}), ...(efforts.length ? { efforts, defaultEffort } : {}) });
     }
-    const result = { models: active };
+    const result = { models: rows };
     if (input.include_presets) {
       const presets = await this.ctx.agentPresets.list();
       result.presets = presets.filter(preset => !preset.broken).map(preset => ({ id: preset.id, ...(preset.name ? { name: preset.name } : {}) }));
     } else {
       result.defaultPreset = (await this.ctx.agentPresets.list()).find(preset => preset.isDefault && !preset.broken)?.id;
     }
-    if (input.include_efforts) result.order = 'difficulty asc; 1 = simplest';
+    if (!rows.length) {
+      result.setupRequired = true;
+      result.hint = 'Ask the user to add candidate models.';
+    }
     return result;
   }
-  async chooseModel(difficulty, signal, effort) {
-    validateDifficulty(difficulty);
-    const ranking = await this.syncModels();
-    if (!ranking.active.length) fail('NO_ACTIVE_MODELS', 'All models are inactive. Ask the user to drag at least one model into the active ladder.');
-    if (difficulty > ranking.active.length) {
-      fail('INVALID_INPUT', `difficulty must be between 1 and ${ranking.active.length}, the number of active models`);
+  /** Resolve one Agent selection against the user's candidate models. */
+  async chooseSelection(input, signal) {
+    const settings = this.modelSettings();
+    if (!settings.candidates.length) fail('SETUP_REQUIRED', 'No candidate models are configured. Ask the user to add candidates and a default in the collaboration sidebar page.');
+    let candidate;
+    if (input.capability !== undefined) {
+      if (!Number.isInteger(input.capability) || input.capability < 1) fail('INVALID_INPUT', 'capability must be a positive integer starting at 1');
+      candidate = settings.candidates[input.capability - 1];
+      if (!candidate) fail('CAPABILITY_UNAVAILABLE', `capability must be between 1 and ${settings.candidates.length}; omit it to use the default candidate.`);
+    } else if (input.model !== undefined) {
+      candidate = await this.namedCandidate(settings.candidates, input.model, signal);
+    } else {
+      if (settings.default === null) fail('SETUP_REQUIRED', 'Choose a default candidate model in the collaboration sidebar page first.');
+      candidate = settings.candidates.find(route => routeKey(route) === routeKey(settings.default));
+      if (!candidate) fail('SETUP_REQUIRED', 'The configured default model is not a candidate. Reload the collaboration sidebar page.');
     }
-    return this.selectionFor(ranking.active[difficultyIndex(difficulty, ranking.active.length)], signal, effort);
+    return this.selectionFor(candidate, signal, input.reasoning_effort);
   }
-  /** Select one explicitly named model, but only from the user's active ladder. */
-  async chooseNamedModel(model, signal, effort) {
+  /** Select one explicitly named model, but only from the user's candidate models. */
+  async namedCandidate(candidates, model, signal) {
     const wanted = text(model, 'model', 300).trim();
-    const ranking = await this.syncModels();
-    if (!ranking.active.length) fail('NO_ACTIVE_MODELS', 'All models are inactive. Ask the user to drag at least one model into the active ladder.');
-    const routes = ranking.active, metadata = new Map((await this.catalog()).map(row => [routeKey(row), row])), labels = new Map();
-    for (const route of routes) {
+    const metadata = new Map((await this.catalog()).map(row => [routeKey(row), row])), labels = new Map();
+    for (const candidate of candidates) {
       let name;
-      try { name = (await this.ctx.llm.resolveModelInfo(route.provider, route.model, signal))?.name; } catch { /* Match by id now; an unresolvable model is refused at use time. */ }
-      labels.set(routeKey(route), name || metadata.get(routeKey(route))?.name || route.model);
+      try { name = (await this.ctx.llm.resolveModelInfo(candidate.provider, candidate.model, signal))?.name; } catch { /* Match by id now; an unresolvable model is refused at use time. */ }
+      labels.set(routeKey(candidate), name || metadata.get(routeKey(candidate))?.name || candidate.model);
     }
-    const aliases = route => [route.model, `${route.provider}/${route.model}`, labels.get(routeKey(route))];
-    const exact = routes.filter(route => aliases(route).includes(wanted));
-    const matches = [...new Map((exact.length ? exact : routes.filter(route => aliases(route).some(alias => alias.toLowerCase() === wanted.toLowerCase()))).map(route => [routeKey(route), route])).values()];
-    if (matches.length > 1) fail('MODEL_AMBIGUOUS', `Several allowed models match "${wanted}". Pass provider/model from collab_models.`);
-    if (!matches.length) fail('MODEL_NOT_ALLOWED', `"${wanted}" is not in the active model ladder. Use a model listed by collab_models, or ask the user to enable it.`);
-    return this.selectionFor(matches[0], signal, effort);
+    const aliases = candidate => [candidate.model, `${candidate.provider}/${candidate.model}`, labels.get(routeKey(candidate))];
+    const exact = candidates.filter(candidate => aliases(candidate).includes(wanted));
+    const matches = [...new Map((exact.length ? exact : candidates.filter(candidate => aliases(candidate).some(alias => alias.toLowerCase() === wanted.toLowerCase()))).map(candidate => [routeKey(candidate), candidate])).values()];
+    if (matches.length > 1) fail('MODEL_AMBIGUOUS', `Several candidate models match "${wanted}". Pass provider/model from collab_models.`);
+    if (!matches.length) fail('MODEL_NOT_ALLOWED', `"${wanted}" is not among the candidate models. Use a model listed by collab_models; only the user can add candidates.`);
+    return matches[0];
   }
-  async selectionFor(route, signal, effort) {
-    if (!this.ctx.llm.listProviders().some(p => p.id === route.provider)) fail('MODEL_UNAVAILABLE', 'The selected model is unavailable; do not silently change the user’s ladder');
-    const info = await this.ctx.llm.resolveModelInfo(route.provider, route.model, signal);
-    let chosen = effort === undefined ? undefined : text(effort, 'reasoning_effort', 100).trim();
-    if (chosen === undefined) chosen = highestReasoningEffort(info);
-    else {
-      const supported = (info?.reasoning?.efforts ?? []).map(level => level.id);
-      if (!supported.includes(chosen)) fail('EFFORT_UNAVAILABLE', `"${chosen}" is not a reasoning effort ${route.provider}/${route.model} supports${supported.length ? `: ${supported.join(', ')}` : ''}. Omit reasoning_effort to use the highest supported level.`);
+  /** Resolve a candidate into the exact agent options, refusing silent effort or model substitution. */
+  async selectionFor(candidate, signal, effort) {
+    if (!this.ctx.llm.listProviders().some(provider => provider.id === candidate.provider)) fail('MODEL_UNAVAILABLE', 'The selected model is unavailable; do not silently change the user’s candidate models');
+    let info;
+    try { info = await this.ctx.llm.resolveModelInfo(candidate.provider, candidate.model, signal); }
+    catch (error) { fail('MODEL_UNAVAILABLE', `${candidate.provider}/${candidate.model} is unavailable: ${error instanceof Error ? error.message : String(error)}`); }
+    const supported = (info?.reasoning?.efforts ?? []).map(level => level.id);
+    const allowed = allowedEffortsFor(candidate, supported);
+    const chosen = effort === undefined
+      ? (candidate.reasoningEffort ?? (allowed.length ? this.highestEffort(allowed) : undefined))
+      : text(effort, 'reasoning_effort', 100).trim();
+    if (chosen !== undefined && !allowed.includes(chosen)) {
+      fail('EFFORT_NOT_ALLOWED', `"${chosen}" is not allowed for ${candidate.provider}/${candidate.model}${allowed.length ? `: ${allowed.join(', ')}` : ''}. Use collab_models for the allowed efforts.`);
     }
-    const resolved = await this.ctx.llm.resolveCallConfig({ ...route, ...(chosen ? { reasoningEffort: chosen } : {}) }, signal);
+    const resolved = await this.resolvedCallConfig({ provider: candidate.provider, model: candidate.model, ...(chosen === undefined ? {} : { reasoningEffort: chosen }) }, signal);
+    if (resolved.provider !== candidate.provider || resolved.model !== candidate.model) fail('MODEL_CHANGED', 'The provider resolved a different model; select its exact model id in the collaboration sidebar page.');
+    if (resolved.reasoningEffort !== chosen) fail('EFFORT_CHANGED', 'The provider resolved a different effort; reload the collaboration sidebar page before creating.');
     return { provider: resolved.provider, model: resolved.model, ...(resolved.reasoningEffort ? { reasoningEffort: resolved.reasoningEffort } : {}) };
   }
   /** Evidence already known for one record, without reading any Session log. */
@@ -526,14 +690,16 @@ export class Collaboration {
    * Delivery state is durable, so it keeps only the newest records.
    *
    * A collaboration run that never prunes grows the Plugin Host heap and its
-   * on-disk domain for as long as it runs.
+   * on-disk domain for as long as it runs. Create records are the exception:
+   * they are the durable ownership grant behind `collab_archive`, so a creator
+   * can retire its collaborator at any later time; only send records prune.
    */
   async pruneRequests() {
     const total = this.requests.size;
     if (total <= MAX_REQUESTS) return;
     const records = [...this.requests.entries()].map(([, r]) => r).sort((a, b) => a.createdAt - b.createdAt);
     const excess = total - MAX_REQUESTS;
-    const stale = records.filter(r => r.createdAt < Date.now() - REQUEST_RETENTION_MS).slice(0, excess);
+    const stale = records.filter(r => r.kind === 'send' && r.createdAt < Date.now() - REQUEST_RETENTION_MS).slice(0, excess);
     if (stale.length === 0) return;
     try {
       await this.requests.deleteMany(stale.map(r => r.id));
@@ -582,10 +748,14 @@ export class Collaboration {
     if (record.state !== 'created' && record.error) result.error = record.error.slice(0, 300);
     return result;
   }
-  limit(agent, kind) {
+  limit(agent) {
     const records = [...this.requests.entries()].map(([, r]) => r).filter(r => r.from === agent.id);
     if (records.filter(r => r.createdAt > Date.now() - 60000).length >= this.perMinute) fail('RATE_LIMIT', 'Collaboration rate limit reached; avoid acknowledgement loops');
-    if (kind === 'create' && records.filter(r => r.kind === 'create' && r.state !== 'rejected').length >= this.createdLimit) fail('CREATE_LIMIT', 'This Session has reached its collaborator creation limit');
+  }
+  /** Created collaborators that still count toward the soft threshold: non-rejected creates whose target is not archived. */
+  activeCreatedCount(agentId) {
+    return [...this.requests.entries()].map(([, r]) => r)
+      .filter(r => r.kind === 'create' && r.from === agentId && r.state !== 'rejected' && !this.archived(r.to)).length;
   }
   async send(agent, input, signal, original, createdTarget) {
     this.assertLive(agent);
@@ -604,12 +774,19 @@ export class Collaboration {
         if (existing.fingerprint !== expected) fail('IDEMPOTENCY_CONFLICT', 'The request_id already belongs to different content or targeting parameters');
         return this.sendResult(await this.reconcile(existing));
       }
-      this.limit(agent, 'send');
+      this.limit(agent);
       let resolution;
       if (original || createdTarget) {
         if (original && this.archived(targetSelector.sessionId)) fail('ARCHIVED', 'Archived Sessions do not participate in autonomous collaboration');
-        const target = this.ctx.agents.get(targetSelector.sessionId);
-        if (!target) fail('SESSION_NOT_LIVE', 'The original thread recipient is no longer live');
+        let target = this.ctx.agents.get(targetSelector.sessionId);
+        if (!target) {
+          // A reply may outlive its recipient: closing or restarting the Host drops the
+          // Agent while the thread stays durable, so reopen the Session before refusing.
+          // Creation always publishes a live Agent, so only a reply wakes a cold peer.
+          if (!original) fail('SESSION_NOT_LIVE', 'The original thread recipient is no longer live');
+          try { target = await this.resume(original.from); }
+          catch (error) { fail('SESSION_NOT_LIVE', `The original thread recipient is no longer live and could not be reopened: ${error?.code ? `${error.code}: ${error.message}` : String(error?.message ?? error)}`); }
+        }
         this.assertLive(target);
         resolution = { target, basis: original ? 'thread' : 'created-session' };
       } else resolution = await this.resolveTarget(agent, input, signal);
@@ -674,9 +851,9 @@ export class Collaboration {
   }
   async createSession(agent, input, signal) {
     this.assertLive(agent); text(input.title, 'title', 100);
-    const named = input.model !== undefined;
-    if (named === (input.difficulty !== undefined)) fail('INVALID_INPUT', 'Supply exactly one of difficulty or model');
-    if (named) text(input.model, 'model', 300); else validateDifficulty(input.difficulty);
+    if (input.model !== undefined && input.capability !== undefined) fail('INVALID_INPUT', 'Choose capability or model, not both');
+    if (input.model !== undefined) text(input.model, 'model', 300);
+    if (input.capability !== undefined) validateCapability(input.capability);
     const id = keyOf(agent.id, 'create', input.request_id), fingerprint = hash(input);
     const created = await this.serial(`sender:${agent.id}`, async () => {
       this.assertLive(agent); signal?.throwIfAborted();
@@ -687,8 +864,8 @@ export class Collaboration {
       }
       const workspace = input.workspace_id ? this.ctx.workspaceRegistry.get(input.workspace_id) : this.ctx.workspaceRegistry.list().find(w => w.sessionIds.includes(agent.id));
       if (!workspace || await workspace.status() !== 'ok') fail('WORKSPACE_NOT_FOUND', 'Choose a registered workspace from collab_discover');
-      this.limit(agent, 'create');
-      const selection = named ? await this.chooseNamedModel(input.model, signal, input.reasoning_effort) : await this.chooseModel(input.difficulty, signal, input.reasoning_effort);
+      this.limit(agent);
+      const selection = await this.chooseSelection(input, signal);
       let preset;
       try {
         preset = await this.ctx.agentPresets.resolve(input.agent_preset);
@@ -698,12 +875,12 @@ export class Collaboration {
       if (preset.broken) fail('PRESET_UNAVAILABLE', preset.broken);
       const fromName = await this.sessionName(agent.id);
       const sessionId = `session-collab-${randomUUID()}`;
-      let record = { id, kind: 'create', from: agent.id, to: sessionId, fromName, toName: input.title, workspaceId: workspace.id, fingerprint, state: 'prepared', createdAt: Date.now(), updatedAt: Date.now(), selection, ...(input.difficulty === undefined ? {} : { difficulty: input.difficulty }), agentPreset: preset.id, title: input.title };
+      let record = { id, kind: 'create', from: agent.id, to: sessionId, fromName, toName: input.title, workspaceId: workspace.id, fingerprint, state: 'prepared', createdAt: Date.now(), updatedAt: Date.now(), selection, ...(input.capability === undefined ? {} : { capability: input.capability }), agentPreset: preset.id, title: input.title };
       await this.requests.put(id, record);
       let creating = false;
       try {
         this.assertLive(agent); signal?.throwIfAborted();
-        if (!this.ranking().active.some(r => routeKey(r) === routeKey(selection))) fail('MODEL_INACTIVE', 'The selected model was moved to the inactive section before creation');
+        if (!this.modelSettings().candidates.some(candidate => routeKey(candidate) === routeKey(selection))) fail('MODEL_NOT_ALLOWED', 'The selected model was removed from the candidate models before creation');
         if (this.ctx.workspaceRegistry.get(workspace.id) !== workspace) fail('WORKSPACE_NOT_FOUND', 'The workspace was removed');
         creating = true;
         const handle = await this.ctx.agents.create({ sessionId, ...(signal ? { signal } : {}), agentOptions: clone(selection), meta: { cwd: workspace.path, agentPreset: preset.id }, setup: async (agentCtx, fresh) => {
@@ -723,6 +900,10 @@ export class Collaboration {
       return record;
     });
     const result = this.createResult(created);
+    if (created.state === 'created') {
+      const active = this.activeCreatedCount(agent.id);
+      if (active > this.createdLimit) result.hint = `This Session has ${active} active collaborators (soft limit ${this.createdLimit}); creation is not capped. Archive unused ones with collab_archive, or reuse existing peers instead of creating more.`;
+    }
     if (input.prompt) {
       if (created.state !== 'created') {
         result.initialTaskStatus = created.state === 'rejected' ? 'rejected' : 'unknown';
@@ -740,18 +921,29 @@ export class Collaboration {
     return result;
   }
   async snapshot() {
-    const advertised = await this.catalog(true), ranking = await this.syncModels(advertised);
-    const metadata = new Map(advertised.map(r => [routeKey(r), r]));
-    const models = [];
-    for (const route of [...ranking.active, ...ranking.inactive]) {
-      const row = metadata.get(routeKey(route)) ?? { ...route, name: route.model, providerName: route.provider, available: false };
-      try {
-        const info = await this.ctx.llm.resolveModelInfo(route.provider, route.model);
-        const highestEffort = highestReasoningEffort(info);
-        models.push({ ...row, ...(highestEffort ? { highestEffort } : {}) });
-      } catch { models.push({ ...row, available: false }); }
+    const catalog = await this.catalog(true), settings = this.modelSettings();
+    const metadata = new Map(catalog.map(row => [routeKey(row), row])), candidates = [];
+    for (const candidate of settings.candidates) {
+      const row = metadata.get(routeKey(candidate));
+      const supportedEfforts = row?.efforts ?? await this.supportedEfforts(candidate.provider, candidate.model);
+      const available = row?.available ?? false;
+      // The page edits what the provider really accepts now: a stored level that disappeared is
+      // shown as unavailable instead of being resubmitted and rejected. An unresolvable model keeps
+      // its route but no efforts, so the user can still see and remove it.
+      const allowedEfforts = available ? allowedEffortsFor(candidate, supportedEfforts) : [];
+      const reasoningEffort = allowedEfforts.length
+        ? (candidate.reasoningEffort !== undefined && allowedEfforts.includes(candidate.reasoningEffort) ? candidate.reasoningEffort : this.highestEffort(allowedEfforts))
+        : undefined;
+      const highestEffort = this.highestEffort(supportedEfforts);
+      candidates.push({
+        provider: candidate.provider, model: candidate.model,
+        name: row?.name ?? candidate.model, providerName: row?.providerName ?? candidate.provider,
+        available, allowedEfforts,
+        ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+        supportedEfforts, ...(highestEffort === undefined ? {} : { highestEffort }),
+      });
     }
-    return { version: 2, ranking, models };
+    return { version: 3, revision: settings.revision, default: settings.default, candidates, catalog };
   }
   async close() {
     this.stopping = true;

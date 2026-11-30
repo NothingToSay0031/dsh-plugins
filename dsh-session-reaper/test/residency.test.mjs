@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveLegacySession, residencyFor, RESIDENCY } from '../residency.mjs';
+import { resolveLegacySession, residencyFor, verifyLegacySession, RESIDENCY } from '../residency.mjs';
 
 const installDir = process.env.DSH_INSTALL_DIR;
 const needsElectron = !process.versions.electron && /\.asar(?:[\\/]|$)/i.test(installDir ?? '');
@@ -15,11 +15,48 @@ const installed = { skip: !installDir
 class FixtureSession {
   log = [Object.freeze({ seq: 0, data: Object.freeze({ text: 'original' }) })];
   eventsSnapshot = Object.freeze([...this.log]);
+  static create() { const session = new this(); session.log = []; session.eventsSnapshot = undefined; return session; }
+  get seq() { return this.log.length; }
+  get surface() { return { nodes: this.log.map(event => event.seq) }; }
+  eventAt(seq) { return this.log[seq]; }
+  snapshotEvents(from = 0, to = this.seq) {
+    if (from === 0 && to === this.seq) return this.eventsSnapshot ??= Object.freeze([...this.log]);
+    return Object.freeze(this.log.slice(from, to));
+  }
+  ownEvents() { return this.snapshotEvents(); }
+  deriveMessages() { return this.log.filter(event => event.type === 'user/message').map(event => event.data); }
+  toolHistory() { return {}; }
+  append(type, value, opts) {
+    this.log.push(Object.freeze({ type, seq: this.seq, data: Object.freeze(value), ...opts }));
+    this.eventsSnapshot = undefined;
+  }
 }
 
-test('exact installed legacy implementation is fingerprinted', installed, () => {
+test('installed legacy implementation passes the detached capability probe', installed, () => {
   assert.equal(typeof Session, 'function');
   assert.equal(Session.prototype[RESIDENCY], undefined);
+});
+
+test('Host entry resolves the verified implementation without tool-only environment variables', installed, () => {
+  const previousAnchor = process.env.DSH_INSTALL_DIR;
+  const previousEntry = process.argv[1];
+  try {
+    delete process.env.DSH_INSTALL_DIR;
+    process.argv[1] = path.join(installDir, 'lib', 'host.js');
+    assert.strictEqual(resolveLegacySession(), Session);
+    const session = Session.create('host-entry-residency-test');
+    assert.equal(residencyFor(session, resolveLegacySession()).mode, 'legacy-verified-capability');
+    process.argv[1] = 'X:/does-not-exist/host.js';
+    assert.equal(resolveLegacySession(), null);
+    delete process.argv[1];
+    assert.equal(resolveLegacySession(), null);
+    process.argv[1] = './relative-host.js';
+    assert.equal(resolveLegacySession(), null);
+  } finally {
+    if (previousAnchor === undefined) delete process.env.DSH_INSTALL_DIR;
+    else process.env.DSH_INSTALL_DIR = previousAnchor;
+    process.argv[1] = previousEntry;
+  }
 });
 
 test('an absent installation cannot enable legacy replacement', () => {
@@ -27,7 +64,7 @@ test('an absent installation cannot enable legacy replacement', () => {
   assert.equal(resolveLegacySession('X:/does-not-exist'), null);
 });
 
-test('a matching version with different implementation bytes is rejected before loading', (t) => {
+test('an incompatible exported Session is rejected regardless of package version', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reaper-residency-pin-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const moduleDir = path.join(root, 'node_modules', '@deepseek-ai', 'dsh-session');
@@ -37,9 +74,79 @@ test('a matching version with different implementation bytes is rejected before 
     name: '@deepseek-ai/dsh-session', version: '0.2.2-rc.3', main: 'index.cjs',
   }));
   const marker = path.join(root, 'loaded');
-  fs.writeFileSync(path.join(moduleDir, 'index.cjs'), `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'loaded');`);
+  fs.writeFileSync(path.join(moduleDir, 'index.cjs'), `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'loaded'); exports.Session = class IncompatibleSession {};`);
   assert.equal(resolveLegacySession(root), null);
-  assert.equal(fs.existsSync(marker), false);
+  // Behavioral verification must load the trusted Host's package, but never enables an unsupported class.
+  assert.equal(fs.existsSync(marker), true);
+  // The Host-entry fallback must apply the same behavior gate.
+  const previousAnchor = process.env.DSH_INSTALL_DIR;
+  const previousEntry = process.argv[1];
+  try {
+    delete process.env.DSH_INSTALL_DIR;
+    process.argv[1] = path.join(root, 'lib', 'host.js');
+    assert.equal(resolveLegacySession(), null);
+    assert.equal(fs.existsSync(marker), true);
+  } finally {
+    if (previousAnchor === undefined) delete process.env.DSH_INSTALL_DIR;
+    else process.env.DSH_INSTALL_DIR = previousAnchor;
+    process.argv[1] = previousEntry;
+  }
+});
+
+test('compatible packages of different versions are admitted by behavior, not release number', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reaper-residency-versions-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const version of ['0.2.2-rc.3', '99.7.0']) {
+    const anchor = path.join(root, version);
+    const dir = path.join(anchor, 'node_modules', '@deepseek-ai', 'dsh-session');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(anchor, 'package.json'), '{}');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh-session', version, main: 'index.cjs' }));
+    fs.writeFileSync(path.join(dir, 'index.cjs'), `exports.Session = ${FixtureSession.toString()};`);
+    const Resolved = resolveLegacySession(anchor);
+    assert.equal(typeof Resolved, 'function');
+    assert.equal(residencyFor(Resolved.create(), Resolved).mode, 'legacy-verified-capability');
+  }
+});
+
+test('behavior probe is cached and rejects stale read and snapshot implementations', () => {
+  let creates = 0;
+  class Counted extends FixtureSession { static create() { creates += 1; return super.create(); } }
+  assert.equal(verifyLegacySession(Counted), true);
+  assert.equal(verifyLegacySession(Counted), true);
+  assert.equal(creates, 1);
+  class StaleRead extends FixtureSession {
+    eventAt(seq) { return (this.stale ??= [...this.log])[seq]; }
+  }
+  class StaleSnapshot extends FixtureSession {
+    snapshotEvents(from = 0, to = this.seq) {
+      const stale = this.stale ??= Object.freeze([...this.log]);
+      return from === 0 && to === this.seq ? stale : Object.freeze(stale.slice(from, to));
+    }
+  }
+  assert.equal(verifyLegacySession(StaleRead), false);
+  assert.equal(verifyLegacySession(StaleSnapshot), false);
+});
+
+test('probe rejects a projection that loses messages after replacement', () => {
+  class BrokenProjection extends FixtureSession {
+    deriveMessages() {
+      if (Object.getOwnPropertyDescriptor(this.log[0], 'data').get) return [];
+      return super.deriveMessages();
+    }
+  }
+  assert.equal(verifyLegacySession(BrokenProjection), false);
+});
+
+test('probe rejects append implementations that retain a stale full snapshot', () => {
+  class BrokenAppend extends FixtureSession {
+    append(...args) {
+      const snapshot = this.eventsSnapshot;
+      super.append(...args);
+      this.eventsSnapshot = snapshot;
+    }
+  }
+  assert.equal(verifyLegacySession(BrokenAppend), false);
 });
 
 test('real legacy replacement invalidates only the owned snapshot and preserves append behavior', installed, () => {
@@ -49,7 +156,7 @@ test('real legacy replacement invalidates only the owned snapshot and preserves 
   const original = before[0];
   const originalValue = structuredClone(original);
   const adapter = residencyFor(session, Session);
-  assert.equal(adapter.mode, 'legacy-exact-build');
+  assert.equal(adapter.mode, 'legacy-verified-capability');
   const replacement = Object.freeze({ ...original });
   assert.equal(adapter.replace(0, original, replacement), true);
   const after = session.snapshotEvents();
@@ -78,6 +185,18 @@ test('unknown implementations are left untouched and the native capability has p
   const incompatible = new FixtureSession();
   incompatible[RESIDENCY] = false;
   assert.equal(residencyFor(incompatible, FixtureSession), null);
+});
+
+test('lookalike and subclass prototypes cannot enable legacy replacement', () => {
+  class OtherSession {
+    log = [];
+    eventsSnapshot = undefined;
+  }
+  class DerivedSession extends FixtureSession {}
+  assert.equal(residencyFor(new OtherSession(), FixtureSession), null);
+  assert.equal(residencyFor(new DerivedSession(), FixtureSession), null);
+  // Matching names and storage fields are not authority to mutate a foreign Session.
+  assert.equal(residencyFor({ constructor: FixtureSession, log: [], eventsSnapshot: undefined }, FixtureSession), null);
 });
 
 test('accessor and proxy-backed session storage cannot enable legacy replacement', () => {

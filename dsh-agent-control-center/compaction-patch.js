@@ -8,6 +8,7 @@ import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { ENTRY_LIST_SCHEMA, dumpEntryList } from './preset-baseline.js';
+import { routePresetPlugins, needsRoutingMigration } from './preset-routing.js';
 
 const require = createRequire(import.meta.url);
 const yaml = require('./vendor/js-yaml.cjs');
@@ -19,7 +20,6 @@ const SCHEMA = ENTRY_LIST_SCHEMA;
 
 const PATCH_BASENAME = 'cordis.patch.yml';
 const BACKUP_SUFFIX = '.bak';
-const SNAPSHOT_BASENAME = 'compaction-targets.json';
 // The profile row of this plugin. It carries the customisations the profile
 // owner keeps on top of the upstream declaration of a preset.
 const PLUGIN_ROW_ID = 'compaction-targets';
@@ -495,7 +495,8 @@ function modifyPresetContent(content, config, newline, options = {}) {
     ? ensureCompactionBasicNames(withConfig, options.compactionBasicName)
     : withConfig;
   const withPruner = disableToolPruner(withName);
-  return writeToolRoute(withPruner, options.toolRoute, newline);
+  const routed = writeToolRoute(withPruner, options.toolRoute, newline);
+  return migrateRoutingContent(routed, newline);
 }
 
 // A declaration whose plugin row lost its `name:` cannot be mounted by the
@@ -528,6 +529,15 @@ function ensureCompactionBasicNames(text, name) {
   return lines.join('\n');
 }
 
+// Preserve original formatting for ordinary compaction saves. Only a legacy
+// delegation migration needs structured serialization; tagged !!js nodes survive.
+function migrateRoutingContent(text, newline) {
+  const rows = parseEntryList(text, '子代理路由迁移');
+  if (!needsRoutingMigration(rows)) return text;
+  const suffix = text.endsWith('\n') ? newline : text.endsWith('\r') ? '\r' : '';
+  return dumpEntryList(routePresetPlugins(rows)).replace(/\n$/, '').replace(/\n/g, newline) + suffix;
+}
+
 function parseEntryList(text, label) {
   let docs;
   try {
@@ -549,7 +559,7 @@ function parseEntryList(text, label) {
 // follows that list too and the same comparison works on a whole row and on
 // a bare child list.
 function stripManagedFields(rows) {
-  const clone = structuredClone(rows);
+  const clone = routePresetPlugins(rows);
   const visit = list => {
     if (!Array.isArray(list)) return;
     for (const row of list) {
@@ -756,7 +766,7 @@ function presetDrift(current, baseline) {
       }
     }
   };
-  visit(current, baseline, '');
+  visit(routePresetPlugins(current), routePresetPlugins(baseline), '');
   return drift;
 }
 
@@ -792,10 +802,6 @@ function effectivePresetPlugins(profileText, homeText, presetId) {
   return entry.config.plugins;
 }
 
-// The Host-level row that authorizes explicit child LLM routes. It belongs to
-// the hand written layer; the home layer wins when both declare it.
-const MODEL_SELECTION_ROW_ID = 'subagent-model-selection-settings';
-
 // Find one row in a child list, descending into the nested lists of groups.
 function findNestedRow(rows, id) {
   if (!Array.isArray(rows)) return undefined;
@@ -806,45 +812,6 @@ function findNestedRow(rows, id) {
     if (nested !== undefined) return nested;
   }
   return undefined;
-}
-
-// The authorization a fresh top-level Session records for explicit selection.
-function readModelSelectionPolicy(profileDocs, homeDocs) {
-  const row = homeDocs.find(candidate => candidate && candidate.id === MODEL_SELECTION_ROW_ID)
-    ?? profileDocs.find(candidate => candidate && candidate.id === MODEL_SELECTION_ROW_ID);
-  const config = isRecord(row?.config) ? row.config : {};
-  const allowedModels = Array.isArray(config.allowedModels)
-    ? config.allowedModels
-      .filter(route => isRecord(route) && typeof route.provider === 'string' && typeof route.model === 'string')
-      .map(route => ({ provider: route.provider, model: route.model }))
-    : [];
-  return {
-    declared: row !== undefined,
-    enabled: config.enabled === true,
-    allowedModels,
-  };
-}
-
-// One delegation tool instance, read from a preset's child list.
-function readDelegationTool(plugins, id) {
-  const row = findNestedRow(plugins, id);
-  if (!isRecord(row)) return undefined;
-  const config = isRecord(row.config) ? row.config : {};
-  const options = isRecord(config.agentOptions) ? config.agentOptions : undefined;
-  return {
-    id,
-    ...(typeof config.toolName === 'string' ? { toolName: config.toolName } : {}),
-    disabled: row.disabled === true,
-    modelSelection: config.modelSelection === true,
-    modelDiscovery: config.modelDiscovery === true,
-    ...(options === undefined ? {} : {
-      agentOptions: {
-        ...(typeof options.provider === 'string' ? { provider: options.provider } : {}),
-        ...(typeof options.model === 'string' ? { model: options.model } : {}),
-        ...(typeof options.reasoningEffort === 'string' ? { reasoningEffort: options.reasoningEffort } : {}),
-      },
-    }),
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -906,40 +873,6 @@ function planRouteEdit(plugins, request) {
   return merged;
 }
 
-
-// How the two blocks that govern child model selection are configured now.
-// The tool flags stay read only here; the default route is shown so the page
-// can edit it, and the authorization row belongs to the hand written file.
-function modelSelectionReport(policy, presets) {
-  const checks = [];
-  if (!policy.declared) checks.push({ level: 'warn', code: 'policy-missing' });
-  else if (!policy.enabled) checks.push({ level: 'warn', code: 'policy-disabled' });
-  for (const preset of presets) {
-    if (!preset.tool) {
-      checks.push({ level: 'info', code: 'preset-no-delegation-tool', preset: preset.id });
-      continue;
-    }
-    if (!preset.tool.modelSelection) {
-      checks.push({ level: 'warn', code: 'preset-model-selection-off', preset: preset.id });
-    }
-    if (!preset.tool.modelDiscovery) {
-      checks.push({ level: 'info', code: 'preset-model-discovery-off', preset: preset.id });
-    }
-    const options = preset.tool.agentOptions;
-    if (policy.enabled && options?.provider && options?.model) {
-      const allowed = policy.allowedModels.some(route => route.provider === options.provider && route.model === options.model);
-      if (!allowed) {
-        checks.push({
-          level: 'info',
-          code: 'default-route-not-allowed',
-          preset: preset.id,
-          route: `${options.provider}/${options.model}`,
-        });
-      }
-    }
-  }
-  return { policy, presets, checks };
-}
 
 // Whether two child lists agree outside the two fields this plugin manages.
 function sameExceptManagedFields(current, baseline) {
@@ -1041,104 +974,6 @@ function selectedPresetIds(body, options) {
   return selected;
 }
 
-// The child default route the page asked for, per preset. A route may name a
-// model the current llm-pi-ai table does not declare, or an effort the model
-// does not offer: that is only allowed while the row already carries exactly
-// that route, so an existing file stays saveable but a new mistake is refused.
-function normalizeSubagentRoutes(body, plans, snapshot) {
-  const routes = new Map();
-  const changed = new Set();
-  const notes = [];
-  const requested = body?.subagentRoutes;
-  if (requested === undefined) return { routes, changed, notes };
-  if (!isRecord(requested)) fail('subagentRoutes 必须是对象', { code: 'compaction-targets/route-shape' });
-  const byId = new Map(plans.map(plan => [plan.presetId, plan]));
-  const modelByKey = new Map(snapshot.models.map(model => [policyKey(model.provider, model.model), model]));
-  for (const [presetId, value] of Object.entries(requested)) {
-    const plan = byId.get(presetId);
-    if (!plan) {
-      fail(`subagentRoutes 里的预设 ${presetId} 不在本次保存范围内`, {
-        code: 'compaction-targets/route-preset',
-        preset: presetId,
-      });
-    }
-    const plugins = plan.current ?? plan.baseline?.plugins ?? [];
-    const tool = findNestedRow(plugins, DELEGATION_TOOL_ID);
-    const existing = routeOf(rawAgentOptions(tool));
-    if (tool === undefined) {
-      if (value === null || value === undefined) continue;
-      fail(`预设 ${presetId} 没有 ${DELEGATION_TOOL_ID} 行，无法设置子代理默认路由`, {
-        code: 'compaction-targets/no-delegation-tool',
-        preset: presetId,
-      });
-    }
-    if (value === null || value === undefined) {
-      if (existing === undefined) continue;
-      routes.set(presetId, null);
-      changed.add(presetId);
-      continue;
-    }
-    if (!isRecord(value)) {
-      fail(`subagentRoutes.${presetId} 必须是对象或 null`, {
-        code: 'compaction-targets/route-shape',
-        preset: presetId,
-      });
-    }
-    const provider = typeof value.provider === 'string' ? value.provider.trim() : '';
-    const model = typeof value.model === 'string' ? value.model.trim() : '';
-    if (!provider || !model) {
-      fail(`subagentRoutes.${presetId} 必须同时给出 provider 与 model`, {
-        code: 'compaction-targets/route-shape',
-        preset: presetId,
-      });
-    }
-    let reasoningEffort;
-    if (value.reasoningEffort !== undefined && value.reasoningEffort !== null) {
-      reasoningEffort = typeof value.reasoningEffort === 'string' ? value.reasoningEffort.trim() : '';
-      if (!reasoningEffort) {
-        fail(`subagentRoutes.${presetId}.reasoningEffort 必须是非空字符串`, {
-          code: 'compaction-targets/route-shape',
-          preset: presetId,
-        });
-      }
-    }
-    const route = { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }) };
-    const unchanged = existing !== undefined
-      && existing.provider === provider
-      && existing.model === model
-      && existing.reasoningEffort === reasoningEffort;
-    const key = policyKey(provider, model);
-    const modelInfo = modelByKey.get(key);
-    if (modelInfo === undefined) {
-      if (!unchanged) {
-        fail(`默认路由 ${key} 不在 llm-pi-ai 的模型清单中`, {
-          code: 'compaction-targets/route-unknown',
-          preset: presetId,
-          route: key,
-        });
-      }
-      notes.push(`预设 ${presetId}: 默认路由 ${key} 不在 llm-pi-ai 的模型清单中，按原样保留。`);
-    } else if (reasoningEffort !== undefined && !modelInfo.efforts.includes(reasoningEffort)) {
-      if (!unchanged) {
-        fail(`模型 ${key} 没有声明 reasoningEffort ${reasoningEffort}`
-          + (modelInfo.efforts.length > 0
-            ? `（可选：${modelInfo.efforts.join('、')}）`
-            : '（该模型没有声明 reasoningEfforts，只能不指定 effort）'), {
-          code: 'compaction-targets/route-effort',
-          preset: presetId,
-          model: key,
-          effort: reasoningEffort,
-          efforts: modelInfo.efforts,
-        });
-      }
-      notes.push(`预设 ${presetId}: 模型 ${key} 没有声明 reasoningEffort ${reasoningEffort}，按原样保留。`);
-    }
-    routes.set(presetId, route);
-    if (!unchanged) changed.add(presetId);
-  }
-  return { routes, changed, notes };
-}
-
 function presetConfig(docs, presetId) {
   const entry = docs.find(row => row && row.id === `preset-${presetId}`);
   if (!entry) fail(`patch 中缺少 preset-${presetId} 覆盖`);
@@ -1153,44 +988,9 @@ function presetConfig(docs, presetId) {
   return { basic: basic.config, pruner };
 }
 
-function routeLabel(route) {
-  if (route === null) return '继承父会话路由';
-  return `${route.provider}/${route.model}`
-    + (route.reasoningEffort === undefined ? '' : `（reasoningEffort: ${route.reasoningEffort}）`);
-}
-
-// The default route a save asked for is the route the generated row must
-// carry. Only the three fields the page owns are compared; a key such as
-// maxTokens stays with whoever put it there.
-function verifyPresetRoute(docs, presetId, route) {
-  const entry = docs.find(row => row && row.id === `preset-${presetId}`);
-  const tool = entry ? findNestedRow(entry.config?.plugins, DELEGATION_TOOL_ID) : undefined;
-  const actual = routeOf(rawAgentOptions(tool));
-  if (route === null) {
-    if (actual === undefined) return;
-    fail(`preset-${presetId}: 子代理默认路由应为继承父会话路由，回读为 ${routeLabel(actual)}`, {
-      code: 'compaction-targets/route-readback',
-      preset: presetId,
-      actual,
-    });
-  }
-  if (actual === undefined
-    || actual.provider !== route.provider
-    || actual.model !== route.model
-    || actual.reasoningEffort !== route.reasoningEffort) {
-    fail(`preset-${presetId}: 子代理默认路由回读为 ${actual === undefined ? '继承父会话路由' : routeLabel(actual)}，期望 ${routeLabel(route)}`, {
-      code: 'compaction-targets/route-readback',
-      preset: presetId,
-      expected: route,
-      actual,
-    });
-  }
-}
-
-function verifyPresetConfigs(docs, selected, normalized, snapshot, routes) {
+function verifyPresetConfigs(docs, selected, normalized, snapshot) {
   const modelByKey = new Map(snapshot.models.map(model => [policyKey(model.provider, model.model), model]));
   for (const presetId of selected) {
-    if (routes?.has(presetId)) verifyPresetRoute(docs, presetId, routes.get(presetId));
     const { basic, pruner } = presetConfig(docs, presetId);
     if (pruner && pruner.disabled !== true) {
       fail(`preset-${presetId}: tool-result-pruner 未关闭`, {
@@ -1357,8 +1157,8 @@ function assertNonselectedRowsUnchanged(originalDocs, candidateDocs, selected, b
       }
       continue;
     }
-    const before = structuredClone(original);
-    const after = structuredClone(candidate);
+    const before = routePresetPlugins([original])[0];
+    const after = routePresetPlugins([candidate])[0];
     if (JSON.stringify(canonical(strip(before))) !== JSON.stringify(canonical(strip(after)))) {
       fail(`preset ${id} 的 compaction 之外内容发生了变化`, {
         code: 'compaction-targets/outside-structure-changed',
@@ -1373,25 +1173,16 @@ function publicSnapshot(snapshot, presetSources = [], profileText = '', homeText
     name: 'Standard',
     isDefault: true,
   }]).filter(preset => preset && preset.id);
-  // One record per preset: the row that is effective now, the declaration it
-  // is rebuilt from, and the difference between the two. Both the compaction
-  // overview and the child-model report read the same record, so the page
-  // cannot show one preset twice with two different answers.
+  // Compare each effective preset against its current upstream declaration.
   const records = sources.map(preset => {
     const baseline = presetBaseline(preset, presetOverrides(snapshot.docs, preset.id));
     const current = effectivePresetPlugins(profileText, homeText, preset.id);
     const drift = baseline && current ? presetDrift(current, baseline.plugins) : [];
-    // A preset without a row yet is shown from the declaration the first save
-    // would generate, so its tool and route are visible before that save.
-    const plugins = current ?? baseline?.plugins;
     return {
       preset,
       baseline,
       current,
       drift,
-      plugins,
-      route: plugins ? routeOfPlugins(plugins) : undefined,
-      declaredRoute: baseline?.plugins ? routeOfPlugins(baseline.plugins) : undefined,
     };
   });
   const presets = records.map(({ preset, baseline, current, drift }) => ({
@@ -1416,24 +1207,8 @@ function publicSnapshot(snapshot, presetSources = [], profileText = '', homeText
     patchPath: snapshot.paths.patchPath,
     profilePatchPath: snapshot.paths.profilePatchPath,
     backupBase: snapshot.paths.backupBase,
-    snapshotPath: snapshot.paths.snapshotPath,
     fallbackRatio: snapshot.global.fallbackRatio,
     presets,
-    modelSelection: modelSelectionReport(
-      readModelSelectionPolicy(snapshot.docs, snapshot.homeDocs),
-      records.map(record => ({
-        id: record.preset.id,
-        tool: record.plugins ? readDelegationTool(record.plugins, 'tool-subagent') : undefined,
-        forkTool: record.plugins ? readDelegationTool(record.plugins, 'tool-subagent-fork') : undefined,
-        // Where the shown tool comes from: the generated row, or the
-        // declaration the next save would write when there is no row yet.
-        source: record.current ? 'row' : (record.baseline ? 'upstream' : undefined),
-        route: record.route,
-        // What the profile's own presetOverrides still declares. It is the
-        // baseline of a rewrite, so an edit on this page wins over it.
-        ...(record.declaredRoute === undefined ? {} : { declaredRoute: record.declaredRoute }),
-      })),
-    ),
     profilePresets: profilePresetIds(homeText).length > 0
       ? profilePresetIds(homeText)
       : profilePresetIds(profileText),
@@ -1684,8 +1459,8 @@ function generateBlock(config, range, newline) {
     .replace(/\n$/, '')
     .split('\n');
   const comments = [
-    '# Managed by @local/dsh-compaction-targets from the Compaction targets page.',
-    '# DSH stores ratios only; absolute token targets live in ~/.dsh/compaction-targets.json.',
+    '# Managed by 代理调度台 (Agent Control Center), Compaction targets page.',
+    '# DSH stores ratios; absolute token targets are converted when saving.',
   ];
   const lines = [
     `${' '.repeat(range.cfgIndent)}config:`,
@@ -1875,54 +1650,16 @@ async function restoreOriginal(patchPath, originalText) {
   await writeAtomic(patchPath, originalText);
 }
 
-async function writeJsonSnapshot(snapshotPath, snapshot, normalized) {
-  const maxWindow = Math.max(...snapshot.models.map(model => model.window));
-  const fallbackCompactAtTokens = Math.floor(maxWindow * snapshot.global.fallbackRatio);
-  const document = {
-    _comment: 'Generated by @local/dsh-compaction-targets from the Compaction targets page. '
-      + 'compactAtTokens / retainTokens are absolute tokens; DSH stores ratios in the profile patch.',
-    fallbackCompactAtTokens,
-    models: normalized.rows
-      .filter(row => row.enabled)
-      .map(row => ({
-        provider: row.provider,
-        model: row.model,
-        compactAtTokens: row.compactAtTokens,
-      })),
-    retainTokens: normalized.retainTokens,
-    headroomTokens: normalized.headroomTokens,
-    summarizerMaxTokens: normalized.summarizerMaxTokens,
-    summarizerUnlimited: normalized.summarizerUnlimited,
-  };
-  const text = `${JSON.stringify(document, null, 2)}\n`;
-  let existing;
-  try {
-    existing = await readFile(snapshotPath, 'utf8');
-  } catch {
-    existing = null;
-  }
-  if (existing === text) return { updated: false, path: snapshotPath, reason: 'unchanged' };
-  await writeAtomic(snapshotPath, text);
-  return { updated: true, path: snapshotPath };
-}
-
-function publicApplyResult({ changed, patchPath, backupPath, snapshotPath, snapshot, normalized, actualByKey, jsonSnapshot, presets = [], drift = [], routes = new Map(), routeNotes = [] }) {
+function publicApplyResult({ changed, patchPath, backupPath, snapshot, normalized, actualByKey, presets = [], drift = [] }) {
   return {
     ok: true,
     changed,
     patchPath,
     backupPath,
-    snapshotPath,
     presets,
     // The customisations the rewrite dropped because the request declared them
     // disposable. Every other save refuses to write while they are undeclared.
     drift,
-    // The child default route each selected preset carries after this save.
-    subagentRoutes: [...routes.entries()].map(([preset, route]) => ({
-      preset,
-      ...(route === null ? { inherited: true } : route),
-    })),
-    routeNotes,
     // The home patch is watched by HMR and recomposed live, so no client
     // restart is needed. A preset revision is fixed when a session is created
     // (and a child joins its parent's exact revision), so the new values reach
@@ -1954,7 +1691,6 @@ function publicApplyResult({ changed, patchPath, backupPath, snapshotPath, snaps
       };
     }),
     reserveNotes: normalized.reserveNotes,
-    jsonSnapshot,
   };
 }
 
@@ -1970,10 +1706,6 @@ function pathsFromOptions(options = {}) {
     });
   }
   const resolvedProfilePath = path.resolve(profilePatchPath);
-  const profileDir = options.profileDir || path.dirname(resolvedProfilePath);
-  const dshHome = options.snapshotPath
-    ? path.dirname(path.resolve(options.snapshotPath))
-    : (env.DSH_HOME || path.dirname(path.dirname(profileDir)));
   // The home layer is applied after the profile layer and wins over it, so the
   // generated preset rows live there: the profile file keeps only what a person
   // wrote. Without a home path the plugin writes the profile file itself.
@@ -1981,13 +1713,9 @@ function pathsFromOptions(options = {}) {
     ? path.resolve(options.homePatchPath)
     : resolvedProfilePath;
   return {
-    profileDir,
     profilePatchPath: resolvedProfilePath,
     patchPath: resolvedHomePath,
     backupBase: `${resolvedHomePath}${BACKUP_SUFFIX}`,
-    snapshotPath: options.snapshotPath
-      ? path.resolve(options.snapshotPath)
-      : path.join(dshHome, SNAPSHOT_BASENAME),
   };
 }
 
@@ -2005,9 +1733,14 @@ export async function getSnapshot(options = {}) {
 
 /**
  * Validate and persist one SAVE request. No caller outside this function writes
- * the profile patch or the JSON snapshot.
+ * the generated home-layer preset patch.
  */
 export async function applyTargets(body, options = {}) {
+  if (isRecord(body) && Object.hasOwn(body, 'subagentRoutes')) {
+    fail('subagentRoutes 已移除；请在新的子代理设置中保存实时模型路由。', {
+      code: 'compaction-targets/legacy-route-api',
+    });
+  }
   const paths = pathsFromOptions(options);
   const profileText = await readPatch(paths.profilePatchPath);
   const originalText = await readPatch(paths.patchPath, { optional: true });
@@ -2053,29 +1786,24 @@ export async function applyTargets(body, options = {}) {
     plans.filter(plan => plan.baseline).map(plan => [plan.presetId, plan.baseline]),
   );
 
-  // The child default routes the page asked for. They are part of the
-  // generated preset rows, so they travel with the same save and are verified
-  // the same way; a preset the request says nothing about keeps its route.
-  const routePlan = normalizeSubagentRoutes(body, plans, snapshot);
+  // No fixed-route editing API remains. Existing agentOptions are retained
+  // while migrating old presets; live routing settings own new child routes.
 
   const inSync = plans.every(plan => !plan.baseline
     || (plan.current && sameExceptManagedFields(plan.current, plan.baseline.plugins)));
 
   if (selected.length === 1 && selected[0] === 'standard'
-    && sameSemantic(snapshot, normalized) && inSync && routePlan.changed.size === 0) {
+    && sameSemantic(snapshot, normalized) && inSync
+    && plans.every(plan => !plan.current || !needsRoutingMigration(plan.current))) {
     return publicApplyResult({
       changed: false,
       patchPath: paths.patchPath,
       backupPath: null,
-      snapshotPath: paths.snapshotPath,
       snapshot,
       normalized,
       actualByKey,
       presets: selected,
       drift: driftReport,
-      routes: routePlan.routes,
-      routeNotes: routePlan.notes,
-      jsonSnapshot: { updated: false, path: paths.snapshotPath, reason: 'patch unchanged; JSON snapshot not touched' },
     });
   }
 
@@ -2093,14 +1821,11 @@ export async function applyTargets(body, options = {}) {
 
   for (const plan of plans) {
     const { presetId, source, baseline, current } = plan;
-    const routeRequest = routePlan.routes.get(presetId);
     // A save that does not mention a preset keeps the route that preset has
     // now - including "inherit". Only a preset without any row yet keeps
     // whatever its declaration carries, because there is nothing else to
     // preserve.
-    const keepRoute = routeRequest === undefined
-      ? (current ? routeOfPlugins(current) ?? null : undefined)
-      : routeRequest;
+    const keepRoute = current ? routeOfPlugins(current) ?? null : undefined;
     // The home layer owns the generated row; a row that still sits in the
     // profile file is carried over into the home layer by this save.
     const homeRow = currentPresetRow(candidateText, presetId);
@@ -2155,56 +1880,43 @@ export async function applyTargets(body, options = {}) {
       changed: false,
       patchPath: paths.patchPath,
       backupPath: null,
-      snapshotPath: paths.snapshotPath,
       snapshot,
       normalized,
       actualByKey,
       presets: selected,
       drift: driftReport,
-      routes: routePlan.routes,
-      routeNotes: routePlan.notes,
-      jsonSnapshot: { updated: false, path: paths.snapshotPath, reason: 'patch unchanged; JSON snapshot not touched' },
     });
   }
 
   const candidateDocs = parseDocuments(candidateText, { allowEmpty: true });
   assertNonselectedRowsUnchanged(snapshot.homeDocs, candidateDocs, selected, baselines);
-  verifyPresetConfigs(candidateDocs, selected, normalized, snapshot, routePlan.routes);
+  verifyPresetConfigs(candidateDocs, selected, normalized, snapshot);
   const candidateSnapshot = buildSnapshot(profileText, candidateText, paths);
   verifySnapshot(candidateSnapshot, normalized, '写入前候选校验');
 
+  if (options.validateOnly === true) return { ok: true, validated: true, changed: candidateText !== originalText };
+
   const backupPath = await chooseBackupPath(paths.backupBase);
   await writeFile(backupPath, originalText, 'utf8');
-  let jsonSnapshot;
   try {
     await writeAtomic(paths.patchPath, candidateText);
     if (options.testHooks?.afterWrite) await options.testHooks.afterWrite({ patchPath: paths.patchPath, backupPath });
     const afterText = await readPatch(paths.patchPath);
     const afterDocs = parseDocuments(afterText, { allowEmpty: true });
     assertNonselectedRowsUnchanged(snapshot.homeDocs, afterDocs, selected, baselines);
-    verifyPresetConfigs(afterDocs, selected, normalized, snapshot, routePlan.routes);
+    verifyPresetConfigs(afterDocs, selected, normalized, snapshot);
     const afterSnapshot = buildSnapshot(profileText, afterText, paths);
     verifySnapshot(afterSnapshot, normalized, '写入后回读校验');
     const afterByKey = new Map(afterSnapshot.models.map(model => [policyKey(model.provider, model.model), model]));
-    jsonSnapshot = await writeJsonSnapshot(paths.snapshotPath, snapshot, normalized)
-      .catch(error => ({
-        updated: false,
-        path: paths.snapshotPath,
-        error: error instanceof Error ? error.message : String(error),
-      }));
     return publicApplyResult({
       changed: true,
       patchPath: paths.patchPath,
       backupPath,
-      snapshotPath: paths.snapshotPath,
       snapshot: afterSnapshot,
       normalized,
       actualByKey: afterByKey,
       presets: selected,
       drift: driftReport,
-      routes: routePlan.routes,
-      routeNotes: routePlan.notes,
-      jsonSnapshot,
     });
   } catch (error) {
     let rollbackError = null;
@@ -2269,8 +1981,6 @@ export const __test = {
   routeOf,
   routeOfPlugins,
   planRouteEdit,
-  normalizeSubagentRoutes,
-  verifyPresetRoute,
 };
 
 

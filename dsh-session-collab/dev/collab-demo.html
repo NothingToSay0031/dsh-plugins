@@ -95,13 +95,13 @@
 <script>
 const steps = [
   {
-    name:"collab_models", tag:"read", desc:"查询可用模型阶梯与预设（A 先确认能给协作者分派哪个模型）",
-    in:{include_efforts:true, include_presets:true},
+    name:"collab_models", tag:"read", desc:"查询候选模型、允许强度与默认候选（A 先确认能给协作者分派哪个模型）",
+    in:{include_presets:true},
     out:{models:[
-      {model:"magpie/gpt-6.1-sol",name:"GPT-6.1 Sol",difficulty:1,efforts:["low","medium","high","max"]},
-      {model:"magpie/claude-opus-5.5",name:"Claude Opus 5.5",difficulty:2,efforts:["low","medium","high"]}
-    ],presets:[{id:"standard",name:"标准"},{id:"danger-full-access",name:"完全访问"}],order:"difficulty asc; 1 = simplest"},
-    note:"difficulty 从 1（最简单）递增，创建时可直接传该档位。"
+      {model:"magpie/gpt-6.1-sol",name:"GPT-6.1 Sol",capability:1,default:true,efforts:["low","medium","high","max"],defaultEffort:"max"},
+      {model:"magpie/claude-opus-5.5",name:"Claude Opus 5.5",capability:2,efforts:["low","medium","high"],defaultEffort:"high"}
+    ],presets:[{id:"standard",name:"标准"},{id:"danger-full-access",name:"完全访问"}]},
+    note:"capability 从 1 起按候选顺序递增；default:true 是默认候选，默认强度写在 defaultEffort，可选值只在 efforts 里。"
   },
   {
     name:"collab_discover", tag:"read", desc:"查找可协作的对端会话（A 找到会话 B）",
@@ -134,9 +134,9 @@ const steps = [
   },
   {
     name:"collab_create_session", tag:"write", desc:"A 再创建一个新的协作者并直接下达初始任务",
-    in:{title:"Animation Facial 迁移",difficulty:1,prompt:"开始 Facial 完整原生迁移，先做只读盘点。",request_id:"create-facial-01"},
+    in:{title:"Animation Facial 迁移",capability:1,prompt:"开始 Facial 完整原生迁移，先做只读盘点。",request_id:"create-facial-01"},
     out:{name:"Animation Facial 迁移",status:"created",initialTaskStatus:"accepted"},
-    note:"difficulty 与 model 必须恰好传一个；给了 prompt 会额外回填 initialTaskStatus。"
+    note:"capability 与 model 不能同时传；都不传就用默认候选及其默认强度；给了 prompt 会额外回填 initialTaskStatus。"
   }
 ];
 

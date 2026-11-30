@@ -33,6 +33,8 @@ import { byteWindow, clearHydration, createTelemetryWriter, hydrationStats, isHy
 import { createLogIndexPool, createRetiredIndexCache } from './index-pool.mjs';
 import { installLazyOpen } from './lazy-open.mjs';
 import { resolveLegacySession, residencyFor } from './residency.mjs';
+import { shouldDeferHotReaping } from './pressure.mjs';
+import { types as utilTypes } from 'node:util';
 import v8 from 'node:v8';
 import { runInNewContext } from 'node:vm';
 
@@ -296,6 +298,12 @@ export function apply(ctx, rawConfig) {
   const cfg = normalizeConfig(rawConfig);
   if (!cfg.enabled) return;
   const LegacySession = resolveLegacySession();
+  const compatibilityWarnings = new Set();
+  if (!LegacySession) {
+    try {
+      ctx.logger.warn('session-reaper: compatibility capability could not be verified; only native residency support can reclaim history. See reaper telemetry before opening very large sessions.');
+    } catch { /* diagnostics must not prevent startup */ }
+  }
   const me = ++REGISTRY.seq;
   REGISTRY.active = me;
   setHydrationLimit(cfg.hydrationCacheSize, cfg.hydrationCacheMB * 1024 * 1024);
@@ -434,6 +442,8 @@ export function apply(ctx, rawConfig) {
     // GC reclaims, which is exactly the distinction the crash analysis needs.
     const gc = resolveCollect();
     const heapBeforeGC = Math.round(process.memoryUsage().heapUsed / 1048576);
+    // Emergency reclamation must not wait for the interactive-open grace period.
+    const underPressure = heapBeforeGC >= cfg.pressureMB;
 
     // One-shot snapshot for offline retainer analysis. A walker cannot see #private fields, and the
     // Host keeps most state that way, so the object graph itself is the only reliable source.
@@ -542,7 +552,26 @@ export function apply(ctx, rawConfig) {
         const from = Math.min(watermarks.get(sessionId) ?? 0, keepFrom);
         const residency = residencyFor(session, LegacySession);
         if (!residency) {
-          return { id: sessionId, events: log.length, keepFrom, touched: 0, mode: 'residency-api-required' };
+          if (!compatibilityWarnings.has(sessionId)) {
+            compatibilityWarnings.add(sessionId);
+            try {
+              ctx.logger.warn(`session-reaper: history reclamation is unavailable for session "${sessionId}"; residency capability checks failed. The session was left unchanged.`);
+            } catch { /* telemetry below remains available without a logger */ }
+          }
+          const sessionProxy = utilTypes.isProxy(session);
+          return {
+            id: sessionId, events: log.length, keepFrom, touched: 0, mode: 'residency-api-required',
+            compatibility: {
+              installAnchorPresent: !!process.env.DSH_INSTALL_DIR,
+              legacyResolved: !!LegacySession,
+              sessionProxy,
+              ...(!sessionProxy ? {
+                prototypeMatch: !!LegacySession && Object.getPrototypeOf(session) === LegacySession.prototype,
+                logWritable: !!Object.getOwnPropertyDescriptor(session, 'log')?.writable,
+                snapshotWritable: !!Object.getOwnPropertyDescriptor(session, 'eventsSnapshot')?.writable,
+              } : {}),
+            },
+          };
         }
         const out = substituteLog(log, index, {
           keepFrom, types: cfg.types, from, hydrate: handle.hydrate,
@@ -611,7 +640,7 @@ export function apply(ctx, rawConfig) {
         seen.at = Date.now();
       }
       const hotUntil = (hotSessions.get(sessionId)?.at ?? 0) + cfg.hotWindowMs;
-      if (hotUntil > Date.now()) {
+      if (shouldDeferHotReaping({ hotUntil, now: Date.now(), underPressure })) {
         perSession.push({
           id: sessionId,
           events: log.length,
@@ -649,10 +678,10 @@ export function apply(ctx, rawConfig) {
     for (const id of [...watermarks.keys()]) {
       if (!liveIds.has(id)) watermarks.delete(id);
     }
+    for (const id of compatibilityWarnings) {
+      if (!liveIds.has(id)) compatibilityWarnings.delete(id);
+    }
 
-    // Pressure is a peak question: use the pre-GC number so a tick that skipped the collection does
-    // not look safe just because the garbage has not been swept yet.
-    const underPressure = heapBeforeGC >= cfg.pressureMB;
     if (underPressure) {
       try {
         clearHydration();
@@ -1092,7 +1121,7 @@ export function apply(ctx, rawConfig) {
 
   // `name` records which module build is live: the row id and this label are separate, and a reload
   // that silently kept an older instance would otherwise be invisible in the telemetry.
-  record({ event: 'loaded', name, version: VERSION, config: cfg, logFile, timer: usedGlobalTimer ? 'global' : 'cordis' });
+  record({ event: 'loaded', name, version: VERSION, config: cfg, logFile, timer: usedGlobalTimer ? 'global' : 'cordis', compatibility: { installAnchorPresent: !!process.env.DSH_INSTALL_DIR, legacyResolved: !!LegacySession, hostEntry: process.argv[1] } });
 
   // First sample immediately: do not let the initial measurement depend on timer behaviour.
   try {

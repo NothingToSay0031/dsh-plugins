@@ -1,22 +1,26 @@
 import { z } from 'zod';
 import { Collaboration } from './core.js';
-import { domainSpec, receiptProjection, toolSchemas, COLLAB_PROMPT, rankingSchema } from './contracts.js';
+import { domainSpec, receiptProjection, toolSchemas, COLLAB_PROMPT, saveModelsSchema } from './contracts.js';
 
 export const name = 'local-session-collab';
 export const inject = ['agents', 'sessions', 'sessionController', 'sessionQuery', 'sessionProjections', 'workspaceRegistry', 'storageDomain', 'tools', 'systemPrompt', 'llm', 'agentPresets', 'connection', 'sessionTitle'];
 const string = z.string().trim().min(1);
 export const inputs = {
-  collab_discover: z.object({ query: z.string().max(200).optional(), name: string.max(100).optional(), session_id: string.max(200).optional(), workspace: string.max(1000).optional(), include_workspaces: z.boolean().optional() }).strict(),
+  // `include_blank` is accepted but no longer advertised: blank Sessions never list, and an exact id still addresses them.
+  collab_discover: z.object({ query: z.string().max(200).optional(), name: string.max(100).optional(), session_id: string.max(200).optional(), workspace: string.max(1000).optional(), offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(), limit: z.number().int().min(1).max(100).optional(), include_workspaces: z.boolean().optional(), include_blank: z.boolean().optional() }).strict(),
   collab_send: z.object({ target_name: string.max(100).optional(), target_session_id: string.max(200).optional(), target_workspace: string.max(1000).optional(), text: string.max(16000), request_id: string.max(160) }).strict()
     .refine(value => (value.target_name === undefined) !== (value.target_session_id === undefined), 'Supply exactly one of target_name or target_session_id'),
 
   collab_reply: z.object({ message_id: string.max(200), text: string.max(16000), request_id: string.max(160) }).strict(),
   collab_history: z.object({ before: string.optional() }).strict(),
+  // `include_efforts` is accepted but no longer advertised: allowed efforts are always listed.
   collab_models: z.object({ include_efforts: z.boolean().optional(), include_presets: z.boolean().optional() }).strict(),
-  collab_create_session: z.object({ workspace_id: string.optional(), title: string.max(100), difficulty: z.number().int().min(1).optional(), model: string.max(300).optional(), reasoning_effort: string.max(100).optional(), request_id: string.max(160), prompt: string.max(16000).optional(), agent_preset: string.max(100).optional() }).strict()
-    .refine(value => (value.difficulty === undefined) !== (value.model === undefined), 'Supply exactly one of difficulty or model'),
+  collab_create_session: z.object({ workspace_id: string.optional(), title: string.max(100), capability: z.number().int().min(1).optional(), model: string.max(300).optional(), reasoning_effort: string.max(100).optional(), request_id: string.max(160), prompt: string.max(16000).optional(), agent_preset: string.max(100).optional() }).strict()
+    .refine(value => !(value.capability !== undefined && value.model !== undefined), 'Choose capability or model, not both'),
+  collab_archive: z.object({ session_id: string.max(200).optional(), name: string.max(100).optional() }).strict()
+    .refine(value => (value.session_id === undefined) !== (value.name === undefined), 'Supply exactly one of session_id or name'),
 };
-const methods = { collab_discover: 'discover', collab_send: 'send', collab_reply: 'reply', collab_history: 'history', collab_models: 'models', collab_create_session: 'createSession' };
+const methods = { collab_discover: 'discover', collab_send: 'send', collab_reply: 'reply', collab_history: 'history', collab_models: 'models', collab_create_session: 'createSession', collab_archive: 'archive' };
 const wire = value => JSON.parse(JSON.stringify(value));
 const toolNames = toolSchemas.map(schema => schema.name);
 
@@ -25,7 +29,7 @@ export async function apply(ctx) {
   const service = new Collaboration(ctx, domain);
   ctx.effect(() => () => service.close());
   ctx.provide('sessionCollaboration', service);
-  await service.initialModels();
+  await service.initialize();
   ctx.sessionProjections.register(receiptProjection);
   ctx.systemPrompt.section({
     name: 'local:session-collaboration', order: 71,
@@ -67,7 +71,8 @@ export async function apply(ctx) {
       try {
         const value = await service.run(async () => {
           if (method === 'snapshot') { z.object({}).strict().parse(args); return service.snapshot(); }
-          if (method === 'ranking') return service.saveRanking(rankingSchema.parse(args));
+          if (method === 'models') { await service.saveModels(saveModelsSchema.parse(args)); return service.snapshot(); }
+          if (method === 'archive-blank') { z.object({}).strict().parse(args); return service.archiveBlank(); }
           throw new Error(`Unknown collaboration endpoint: ${method}`);
         });
         return response({ ok: true, value: wire(value) });

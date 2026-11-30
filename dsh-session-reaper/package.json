@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-session-reaper",
-  "version": "0.8.6",
+  "version": "0.9.0-dev.1",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -20,10 +20,11 @@
     "locale/*.json",
     "icon.svg",
     "docs/*.md",
-    "residency.mjs"
+    "residency.mjs",
+    "pressure.mjs"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check lazy.mjs && node --check lazy-open.mjs && node --check index-pool.mjs && node --check diagnostics.mjs && node --check residency.mjs",
+    "check": "node --check index.js && node --check lazy.mjs && node --check lazy-open.mjs && node --check index-pool.mjs && node --check diagnostics.mjs && node --check residency.mjs && node --check pressure.mjs",
     "test": "node --test test/*.test.mjs",
     "test:installed": "node test/run-installed.mjs"
   },
@@ -33,6 +34,6 @@
     }
   },
   "engines": {
-    "dsh": "0.2.2-rc.3"
+    "dsh": ">=0.2.2-rc.3"
   }
 }

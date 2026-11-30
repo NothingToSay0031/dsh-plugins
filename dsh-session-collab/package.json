@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-session-collab",
-  "version": "2.3.0",
+  "version": "2.6.0",
   "private": true,
   "type": "module",
-  "description": "Autonomous peer Session collaboration and difficulty-ranked model selection for DeepSeek Harness.",
+  "description": "Autonomous peer Session collaboration with user-configured candidate models and allowed reasoning efforts for DeepSeek Harness.",
   "license": "MIT",
   "exports": { ".": "./index.js", "./client": "./client.js", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
   "files": ["index.js", "core.js", "contracts.js", "client.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "README.md"],
