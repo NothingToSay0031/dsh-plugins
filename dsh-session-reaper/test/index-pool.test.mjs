@@ -73,6 +73,37 @@ test('each incremental pass keeps the same owner across repeated LRU eviction', 
   } finally { pool.close(); clearHydration(); }
 });
 
+test('LRU eviction adopts empty-frame scan progress instead of restarting the cold scan', () => {
+  const a = fixture('empty-progress', 200), b = fixture('evictor');
+  const empty = Buffer.from('28b52ffd240001000099e9d851', 'hex');
+  fs.writeFileSync(a.file, Buffer.concat(a.events.flatMap(event => [empty, a.frame(event)])));
+  const pool = createLogIndexPool({ maxEntries: 1, maxBytes: 2 ** 24 });
+  try {
+    const owner = pool.createHandle(a.file, { cacheFile: a.cacheFile });
+    const other = ready(pool, b);
+    let previous = 0;
+    let complete = false;
+    for (let round = 0; round < 20 && !complete; round += 1) {
+      pool.use(owner, index => {
+        assert.equal(index.adopted, round > 0, 'evicted prefix is adopted, never discarded');
+        assert.equal(index.scannedTo, previous);
+        index.advance(0);
+        assert.ok(index.scannedTo > previous);
+        complete = index.complete;
+        if (complete) {
+          assert.equal(index.events, a.events.length);
+          assert.deepEqual(index.hydrate(99), a.events[99]);
+        } else previous = index.scannedTo;
+      });
+      pool.use(other, () => {});
+      assert.equal(pool.has(owner), false, 'each pass really evicts and saves the index');
+    }
+    assert.equal(complete, true, 'progress survives LRU churn all the way to EOF');
+    assert.deepEqual(owner.hydrate(0), a.events[0]);
+    assert.deepEqual(owner.hydrate(199), a.events[199]);
+  } finally { pool.close(); clearHydration(); }
+});
+
 test('different sessions with the same sequence never share a hydrated payload', () => {
   const a = fixture('alpha'), b = fixture('beta');
   const pool = createLogIndexPool({ maxEntries: 1, maxBytes: 2 ** 24 });

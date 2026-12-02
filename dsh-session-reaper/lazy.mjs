@@ -244,9 +244,16 @@ export function createLogIndex(file, options = {}) {
         }
       }
     }
-    // An event-less frame is only legitimate as the first one: that is where the session header
-    // lives. Recording one mid-file would break the monotonic `lastSeqs` the binary search needs.
-    if (count === 0 && ends.length > 0) return;
+    // Event-less frames still occupy bytes: dropping them leaves gaps that make our own persisted
+    // table fail the contiguity check on its next adoption. Keep a separate record with an EMPTY
+    // seq interval instead. Its last seq repeats the preceding watermark, preserving the monotonic
+    // `lastSeqs` that frameFor's lower-bound search needs; first > last keeps it unaddressable.
+    // The first header-only record retains the existing (-1, -1) representation. No earlier range
+    // is extended, so append-only cache saves and decoded-frame caches stay valid.
+    if (count === 0 && ends.length > 0) {
+      first = lastSeq + 1;
+      last = lastSeq;
+    }
     starts.push(start);
     ends.push(end);
     firstSeqs.push(first);

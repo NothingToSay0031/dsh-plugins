@@ -555,8 +555,9 @@ test('a log that spells the seq before the type is still indexed', () => {  cons
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('a frame that carries no event is skipped instead of breaking the seq range', () => {
+test('an event-less frame preserves byte coverage and an empty seq interval across cache adoption', () => {
   const { dir, file } = scratch('emptyframe');
+  const cacheFile = path.join(dir, 'table.idx');
   const events = plainEvents(2);
   fs.writeFileSync(
     file,
@@ -567,13 +568,321 @@ test('a frame that carries no event is skipped instead of breaking the seq range
       frameOf([JSON.stringify(events[1])]),
     ]),
   );
-  const index = createLogIndexSync(file);
-  // The header frame is recorded (it is index 0); the event-less frame after it is not.
-  assert.equal(index.frameCount, 3, 'the event-less frame is not recorded');
+  const index = createLogIndexSync(file, { cacheFile });
+  assert.equal(index.frameCount, 4, 'the event-less bytes have their own record');
   assert.equal(index.lastSeq, 1);
+  assert.equal(JSON.stringify(index.hydrate(0)), JSON.stringify(events[0]));
   assert.equal(JSON.stringify(index.hydrate(1)), JSON.stringify(events[1]));
+  assert.equal(index.saveCache(), true);
+  const records = assertContiguousCache(cacheFile);
+  assert.deepEqual(records.at(-1), { start: records.at(-2).end, end: records.at(-1).end, first: 1, last: 0 },
+    'the empty interval cannot intercept either neighbouring event');
   index.close();
+  const reopened = createLogIndex(file, { cacheFile });
+  assert.equal(reopened.adopted, true);
+  assert.equal(JSON.stringify(reopened.hydrate(0)), JSON.stringify(events[0]));
+  reopened.advance(Infinity);
+  assert.equal(JSON.stringify(reopened.hydrate(1)), JSON.stringify(events[1]));
+  reopened.close();
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** Check the actual persisted byte ranges, not only the scanner's in-memory seq density. */
+function assertContiguousCache(cacheFile) {
+  const raw = fs.readFileSync(cacheFile);
+  assert.equal(raw.toString('latin1', 0, 4), 'DSRI');
+  assert.equal(raw.readUInt32LE(4), 3, 'existing v3 caches remain compatible');
+  const count = raw.readUInt32LE(24);
+  assert.ok(count > 0);
+  const records = [];
+  let end = 0;
+  let lastSeq = -1;
+  for (let i = 0; i < count; i += 1) {
+    const at = 36 + i * 24;
+    const first = raw.readUInt32LE(at + 16);
+    const last = raw.readUInt32LE(at + 20);
+    const record = {
+      start: raw.readDoubleLE(at), end: raw.readDoubleLE(at + 8),
+      first: first === 0xffffffff ? -1 : first, last: last === 0xffffffff ? -1 : last,
+    };
+    assert.equal(record.start, end, `record ${i} continues physical coverage`);
+    assert.ok(record.end > record.start);
+    assert.ok(record.last >= lastSeq, `record ${i} preserves binary-search ordering`);
+    end = record.end;
+    lastSeq = record.last;
+    records.push(record);
+  }
+  assert.equal(end, raw.readDoubleLE(8), 'covered matches the last stored record');
+  return records;
+}
+
+// Exact checksum-bearing zero-output frame from the incident (a valid 13-byte Zstd frame).
+const EMPTY_FRAME = Buffer.from('28b52ffd240001000099e9d851', 'hex');
+
+test('the incident zero-output frame survives repeated save/adopt/hydrate cycles', () => {
+  const { file, dir } = scratch('incident-empty');
+  const cacheFile = path.join(dir, 'table.idx');
+  const events = plainEvents(20);
+  const frames = [
+    frameOf([JSON.stringify({ type: 'session', id: 'incident' }), ...events.slice(0, 5).map(JSON.stringify)]),
+    frameOf(events.slice(5, 10).map(JSON.stringify)),
+    EMPTY_FRAME,
+    frameOf(events.slice(10, 15).map(JSON.stringify)),
+    frameOf(events.slice(15).map(JSON.stringify)),
+  ];
+  assert.equal(zlib.zstdDecompressSync(EMPTY_FRAME).length, 0);
+  fs.writeFileSync(file, Buffer.concat(frames));
+  for (let round = 0; round < 4; round += 1) {
+    const index = createLogIndex(file, { cacheFile });
+    assert.equal(index.adopted, round > 0, `round ${round}: adoption avoids a new cold scan`);
+    const offset = index.scannedTo;
+    index.advance(Infinity);
+    assert.equal(index.complete, true);
+    assert.equal(index.dense, true);
+    assert.equal(index.events, events.length);
+    assert.equal(index.lastSeq, events.length - 1);
+    if (round > 0) assert.ok(offset >= frames.slice(0, -1).reduce((bytes, frame) => bytes + frame.length, 0));
+    for (const event of events) assert.deepEqual(index.hydrate(event.seq), event);
+    index.saveCache();
+    assertContiguousCache(cacheFile);
+    index.close();
+  }
+});
+
+test('empty frames before seq zero, consecutively and around markers keep lookup and markers intact', () => {
+  const { file, dir } = scratch('empty-positions');
+  const cacheFile = path.join(dir, 'table.idx');
+  const events = [
+    { type: 'session/end-seed', seq: 0, time: 1, data: { inherited: true } },
+    { type: 'tool/result', seq: 1, time: 2, data: { text: 'one' } },
+    { type: 'session/end-seed', seq: 2, time: 3, data: {} },
+    { type: 'tool/result', seq: 3, time: 4, data: { text: 'three' } },
+  ];
+  fs.writeFileSync(file, Buffer.concat([
+    EMPTY_FRAME, frameOf([JSON.stringify({ type: 'session', id: 'positions' })]), EMPTY_FRAME,
+    frameOf([JSON.stringify(events[0])]), EMPTY_FRAME, EMPTY_FRAME,
+    frameOf([JSON.stringify(events[1])]), EMPTY_FRAME,
+    frameOf([JSON.stringify(events[2])]), EMPTY_FRAME,
+    frameOf([JSON.stringify(events[3])]),
+  ]));
+  for (let round = 0; round < 3; round += 1) {
+    const index = createLogIndex(file, { cacheFile });
+    assert.equal(index.adopted, round > 0);
+    index.advance(Infinity);
+    assert.equal(index.complete, true);
+    assert.equal(index.events, events.length);
+    assert.equal(index.dense, true);
+    assert.deepEqual(index.endSeedMarkers.map(({ seq, inherited }) => ({ seq, inherited })), [
+      { seq: 0, inherited: true }, { seq: 2, inherited: false },
+    ]);
+    for (const event of events) assert.deepEqual(index.hydrate(event.seq), event);
+    assert.equal(index.has(-1), false);
+    assert.equal(index.has(4), false);
+    index.saveCache();
+    assertContiguousCache(cacheFile);
+    index.close();
+  }
+});
+
+test('partial saves and pool-style close/reopen keep progressing across empty frames', () => {
+  const { file, dir } = scratch('empty-partial');
+  const cacheFile = path.join(dir, 'table.idx');
+  const events = plainEvents(200);
+  fs.writeFileSync(file, Buffer.concat(events.flatMap(event => [EMPTY_FRAME, frameOf([JSON.stringify(event)])])));
+  let previous = 0;
+  for (let round = 0; round < 20; round += 1) {
+    const index = createLogIndex(file, { cacheFile });
+    assert.equal(index.adopted, round > 0);
+    assert.equal(index.scannedTo, previous, 'eviction resumes the saved prefix');
+    index.advance(0);
+    index.saveCache();
+    assertContiguousCache(cacheFile);
+    assert.ok(index.scannedTo > previous);
+    const complete = index.complete;
+    if (complete) {
+      assert.equal(index.events, events.length);
+      for (const event of events) assert.deepEqual(index.hydrate(event.seq), event);
+    }
+    previous = fs.readFileSync(cacheFile).readDoubleLE(8);
+    index.close();
+    if (complete) return;
+  }
+  assert.fail('incremental adoption must finish instead of repeatedly resetting');
+});
+
+test('appending empty frames never mutates previously persisted frame ranges', () => {
+  const { file, dir } = scratch('empty-append');
+  const cacheFile = path.join(dir, 'table.idx');
+  const events = plainEvents(4);
+  fs.writeFileSync(file, Buffer.concat(events.slice(0, 2).map(event => frameOf([JSON.stringify(event)]))));
+  const index = createLogIndexSync(file, { cacheFile });
+  index.saveCache();
+  const oldRecords = assertContiguousCache(cacheFile);
+  assert.deepEqual(index.hydrate(1), events[1], 'warm the decoded-frame cache before appending');
+  fs.appendFileSync(file, Buffer.concat([EMPTY_FRAME, EMPTY_FRAME, frameOf([JSON.stringify(events[2])])]));
+  index.advance(Infinity);
+  assert.equal(index.complete, true);
+  assert.deepEqual(index.hydrate(1), events[1], 'previous decoded range stays valid');
+  assert.deepEqual(index.hydrate(2), events[2]);
+  index.saveCache();
+  const extended = assertContiguousCache(cacheFile);
+  assert.deepEqual(extended.slice(0, oldRecords.length), oldRecords, 'saved records remain immutable');
+  index.close();
+  const reopened = createLogIndex(file, { cacheFile });
+  assert.equal(reopened.adopted, true);
+  reopened.advance(Infinity);
+  fs.appendFileSync(file, frameOf([JSON.stringify(events[3])]));
+  reopened.advance(Infinity);
+  assert.equal(reopened.events, events.length);
+  for (const event of events) assert.deepEqual(reopened.hydrate(event.seq), event);
+  reopened.close();
+  assertContiguousCache(cacheFile);
+});
+
+test('an empty frame before a torn tail retains a reusable complete prefix', () => {
+  const { file, dir } = scratch('empty-torn');
+  const cacheFile = path.join(dir, 'table.idx');
+  const events = plainEvents(3);
+  const tail = frameOf([JSON.stringify(events[2])]);
+  const cut = Math.floor(tail.length / 2);
+  fs.writeFileSync(file, Buffer.concat([
+    frameOf([JSON.stringify(events[0])]), EMPTY_FRAME,
+    frameOf([JSON.stringify(events[1])]), EMPTY_FRAME, tail.subarray(0, cut),
+  ]));
+  const index = createLogIndexSync(file, { cacheFile });
+  assert.equal(index.complete, false);
+  assert.equal(index.has(2), false);
+  index.saveCache();
+  assertContiguousCache(cacheFile);
+  index.close();
+  const reopened = createLogIndex(file, { cacheFile });
+  assert.equal(reopened.adopted, true);
+  fs.appendFileSync(file, tail.subarray(cut));
+  reopened.advance(Infinity);
+  assert.equal(reopened.complete, true);
+  assert.equal(reopened.events, events.length);
+  for (const event of events) assert.deepEqual(reopened.hydrate(event.seq), event);
+  reopened.close();
+  assertContiguousCache(cacheFile);
+});
+
+test('a trailing zero-output frame keeps a reusable prefix and resumes on append', () => {
+  const { file, dir } = scratch('empty-eof');
+  const cacheFile = path.join(dir, 'table.idx');
+  const events = plainEvents(3);
+  fs.writeFileSync(file, Buffer.concat([
+    frameOf([JSON.stringify(events[0])]), frameOf([JSON.stringify(events[1])]), EMPTY_FRAME,
+  ]));
+  const first = createLogIndexSync(file, { cacheFile });
+  // At EOF the tolerant decoder cannot prove a zero-output frame is not a partial write. Keep the
+  // conservative torn-tail verdict; the readable prefix still reaps and must remain adoptable.
+  assert.equal(first.complete, false);
+  assert.equal(first.advance(Infinity).blocked, true);
+  assert.equal(first.lastSeq, 1);
+  assert.equal(first.has(2), false);
+  for (const event of events.slice(0, 2)) assert.deepEqual(first.hydrate(event.seq), event);
+  first.close();
+  assertContiguousCache(cacheFile);
+  const reopened = createLogIndex(file, { cacheFile });
+  assert.equal(reopened.adopted, true);
+  fs.appendFileSync(file, frameOf([JSON.stringify(events[2])]));
+  reopened.advance(Infinity);
+  assert.equal(reopened.complete, true, 'a following frame proves the formerly empty EOF range');
+  assert.equal(reopened.events, events.length);
+  for (const event of events) assert.deepEqual(reopened.hydrate(event.seq), event);
+  reopened.close();
+  assertContiguousCache(cacheFile);
+});
+
+test('a trailing newline-only frame is held back without breaking cache coverage', () => {
+  const { file, dir } = scratch('empty-newline-eof');
+  const cacheFile = path.join(dir, 'table.idx');
+  const events = plainEvents(3);
+  fs.writeFileSync(file, Buffer.concat([
+    frameOf([JSON.stringify({ type: 'session', id: 'newline-eof' })]),
+    frameOf([JSON.stringify(events[0])]), frameOf([JSON.stringify(events[1])]), frameOf([]),
+  ]));
+  const first = createLogIndexSync(file, { cacheFile });
+  assert.equal(first.complete, true);
+  assert.equal(first.events, 2);
+  assert.equal(first.saveCache(), true);
+  const records = assertContiguousCache(cacheFile);
+  assert.ok(records.at(-1).end < fs.statSync(file).size, 'the provisional EOF record is not persisted');
+  first.close();
+  const reopened = createLogIndex(file, { cacheFile });
+  assert.equal(reopened.adopted, true);
+  reopened.advance(Infinity);
+  assert.equal(reopened.complete, true);
+  for (const event of events.slice(0, 2)) assert.deepEqual(reopened.hydrate(event.seq), event);
+  fs.appendFileSync(file, frameOf([JSON.stringify(events[2])]));
+  reopened.advance(Infinity);
+  assert.equal(reopened.events, events.length);
+  for (const event of events) assert.deepEqual(reopened.hydrate(event.seq), event);
+  reopened.close();
+  assertContiguousCache(cacheFile);
+});
+
+test('a zero-output torn prefix is still blocked rather than accepted as an empty EOF frame', () => {
+  const { file } = scratch('empty-incomplete-header');
+  const events = plainEvents(2);
+  const head = frameOf([JSON.stringify(events[0])]);
+  const tail = frameOf([JSON.stringify(events[1])]);
+  for (let cut = 1; cut <= 8; cut += 1) {
+    fs.writeFileSync(file, Buffer.concat([head, tail.subarray(0, cut)]));
+    const index = createLogIndex(file);
+    try {
+      const scan = index.advance(Infinity);
+      assert.equal(scan.blocked, true, `cut ${cut}`);
+      assert.equal(index.complete, false);
+      assert.equal(index.events, 1);
+      assert.equal(index.has(1), false);
+    } finally { index.close(false); }
+  }
+});
+
+test('an empty frame never masks a real event sequence gap', () => {
+  const { file, dir } = scratch('empty-seq-gap');
+  const cacheFile = path.join(dir, 'table.idx');
+  const events = plainEvents(4);
+  fs.writeFileSync(file, Buffer.concat([
+    frameOf(events.slice(0, 2).map(JSON.stringify)), EMPTY_FRAME,
+    frameOf([JSON.stringify(events[3])]),
+  ]));
+  const index = createLogIndexSync(file, { cacheFile });
+  assert.equal(index.dense, false);
+  assert.equal(index.saveCache(), false);
+  index.close();
+  assert.equal(fs.existsSync(cacheFile), false, 'non-dense tables are never persisted');
+});
+
+test('old gapped v3 caches rebuild once into an adoptable contiguous table', () => {
+  const { file, dir } = scratch('empty-old-cache');
+  const cacheFile = path.join(dir, 'table.idx');
+  const events = plainEvents(4);
+  fs.writeFileSync(file, Buffer.concat([
+    frameOf([JSON.stringify(events[0])]), EMPTY_FRAME,
+    frameOf([JSON.stringify(events[1])]),
+    frameOf([JSON.stringify(events[2])]),
+    frameOf([JSON.stringify(events[3])]),
+  ]));
+  const index = createLogIndexSync(file, { cacheFile });
+  index.close();
+  const raw = fs.readFileSync(cacheFile);
+  const records = assertContiguousCache(cacheFile);
+  const gap = records.findIndex(record => record.first > record.last);
+  assert.ok(gap > 0, 'fixture has an independently decoded mid-log empty frame');
+  const old = Buffer.concat([raw.subarray(0, 36 + gap * 24), raw.subarray(36 + (gap + 1) * 24)]);
+  old.writeUInt32LE(records.length - 1, 24);
+  fs.writeFileSync(cacheFile, old);
+  const rebuild = createLogIndex(file, { cacheFile });
+  assert.equal(rebuild.adopted, false, 'arbitrary gaps stay rejected, including old writer output');
+  rebuild.advance(Infinity);
+  for (const event of events) assert.deepEqual(rebuild.hydrate(event.seq), event);
+  rebuild.close();
+  assertContiguousCache(cacheFile);
+  const adopted = createLogIndex(file, { cacheFile });
+  assert.equal(adopted.adopted, true, 'the corrected writer ends the repeated rejection loop');
+  adopted.close(false);
 });
 
 test('a cached table is rejected when the log was rewritten to the same length', () => {
