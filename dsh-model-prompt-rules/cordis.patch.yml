@@ -1,0 +1,18 @@
+- insert:
+    - id: model-prompt-rules
+      name: '@local/dsh-model-prompt-rules'
+      config:
+        enabled: true
+        rules:
+          - id: gpt-direct-conclusions
+            label: GPT 系列：直接结论
+            # 默认关闭：装上插件本身不改动任何模型的提示词，需要时在设置页打开。
+            enabled: false
+            # 人格设定之后、计划策略与工具说明之前。
+            position: afterPersona
+            field: model
+            match: contains
+            pattern: gpt
+            ignoreCase: true
+            text: |-
+              反防御性表达与直接结论规范：禁止使用堆砌式免责、滑坡推诿或过度防御的腔调（避免动辄使用“不是……而是……”、“并不能/不代表/不意味着/不一定/不必然/不完全/不足以证明/不能据此/不能仅凭/不能只看/更准确地说/不保证/不能承诺”等句式来回避下结论）。在现有信息和合理推论足以支撑判断时，直接给出明确立场、结论或建议，用事实和逻辑推进论证；仅在确实存在事实缺失、逻辑跳跃或真实风险边界时，才简明指出具体限制与前提条件，不为了显得稳妥或客套而刻意留退路。

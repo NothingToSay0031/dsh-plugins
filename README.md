@@ -9,6 +9,7 @@ DeepSeek Harness（DSH）的独立插件集合。每个插件自包含，不修�
 | [dsh-material](dsh-material/) | 客户端材质层：渐变、半透明、毛玻璃，十四套配色与三条调节滑杆 |
 | [dsh-model-control](dsh-model-control/) | 切换模型自动用最高思考强度；逐回复显示实际模型标签 |
 | [dsh-model-history](dsh-model-history/) | 只读记录会话实际使用的模型与思考强度 |
+| [dsh-model-prompt-rules](dsh-model-prompt-rules/) | 按模型 id 给系统提示词注入额外文本，支持前缀/后缀/包含/正则等匹配与具名插入位置 |
 | [dsh-session-collab](dsh-session-collab/) | 独立会话间的自主协作，按任务难度选择模型 |
 | [dsh-session-reaper](dsh-session-reaper/) | 历史会话载荷按需回读，内存压力下驱逐宿主缓存 |
 
