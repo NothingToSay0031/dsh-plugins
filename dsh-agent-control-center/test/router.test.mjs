@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SubagentRouter } from '../router-core.js';
+import { AgentControlCenterRouter } from '../router-core.js';
 import { domainSpec } from '../router-contracts.js';
 import { installRouter } from '../router-host.js';
 import { apply as installTool } from '../tool.js';
@@ -26,8 +26,8 @@ function fixture() {
     subagents: { resolveMaxDepth: () => 1, getProvider: name => providers.get(name), startActivation: async spec => { starts.push(spec); return { name: spec.name ?? 'child' }; } },
   };
   const providers = new Map(['spawn', 'fork'].map(name => [name, { name, inheritsParentContext: name === 'fork', capabilities: { agentOptions: true, depthLimit: true, agentPreset: true } }]));
-  const router = new SubagentRouter(ctx, { global: { get: () => stored, set: async next => { stored = structuredClone(next); } } });
-  ctx.subagentRouter = router;
+  const router = new AgentControlCenterRouter(ctx, { global: { get: () => stored, set: async next => { stored = structuredClone(next); } } });
+  ctx.agentControlCenterRouter = router;
   return { ctx, router, routes, tools, starts, hooks, getStored: () => structuredClone(stored), setStored: value => { stored = structuredClone(value); } };
 }
 const draft = (revision = 0, defaultModel = fast) => ({ revision, default: route(defaultModel), tiers: [fast, deep] });
@@ -98,15 +98,21 @@ test('unavailable candidate discovery omits internal settings and duplicate effo
 
 test('new settings RPC saves live state, rejects stale or non-candidate defaults, and exposes no synthetic preset', async () => {
   const f = fixture();
-  await installRouter(f.ctx);
+  const service = await installRouter(f.ctx);
+  assert.strictEqual(f.ctx.agentControlCenterRouter, service);
+  assert.equal(service.constructor.name, 'AgentControlCenterRouter');
+  assert.equal(domainSpec.name, 'local_agent_control_center');
+  assert.equal(domainSpec.version, 1);
+  assert.equal(domainSpec.layout, 'per-record');
+  await assert.rejects(service.choose({}), { name: 'AgentControlCenterRouterError', code: 'SETUP_REQUIRED' });
   async function rpc(method, args) {
-    const response = await f.routes.get('/api/subagent-router').fetch(new Request('http://localhost/api/subagent-router', { method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'test', method: 'subagent-router', payload: { method, args } }) }));
+    const response = await f.routes.get('/api/agent-control-center/routing').fetch(new Request('http://localhost/api/agent-control-center/routing', { method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'test', method: 'agent-control-center/routing', payload: { method, args } }) }));
     return (await response.json()).result;
   }
   assert.equal((await rpc('save', draft())).ok, true);
   assert.equal((await rpc('save', draft())).error.code, 'REVISION_CONFLICT');
   assert.equal((await rpc('save', { ...draft(1), tiers: [deep] })).ok, false);
-  assert.equal((await f.ctx.subagentRouter.choose({})).agentOptions.model, 'fast');
+  assert.equal((await f.ctx.agentControlCenterRouter.choose({})).agentOptions.model, 'fast');
   const snapshot = (await rpc('snapshot', {})).value;
   assert.deepEqual(Object.keys(snapshot).sort(), ['failures', 'models', 'settings']);
 });

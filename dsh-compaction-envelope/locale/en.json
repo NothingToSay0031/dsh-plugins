@@ -1,3 +1,3 @@
 {
-  "meta": { "title": "Compaction Envelope", "description": "Carry the session's routed reasoning effort into compaction summarizer calls so they reuse the provider's prompt cache; every other call passes through unchanged." }
+  "meta": { "title": "Compaction Envelope", "description": "Supply the session’s routed reasoning effort to compaction summary requests that omit it, preserving the request field used by effort-partitioned prompt caches. Other calls pass through unchanged." }
 }

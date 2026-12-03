@@ -1,0 +1,1927 @@
+{
+  "ok": true,
+  "generatedAt": "2026-12-03T03:31:27.361Z",
+  "runtime": {
+    "electron": "44.7.0",
+    "node": "v24.21.0",
+    "installDir": "D:\\DSH NEXT\\resources\\app.asar",
+    "execArgv": [
+      "--max-old-space-size=512"
+    ],
+    "heapLimitMB": 608,
+    "maxOldSpaceSizeMB": 512
+  },
+  "dataset": {
+    "realSessionInstances": 60,
+    "longSessionInstances": 50,
+    "shortSessionInstances": 10,
+    "longSessions": 50,
+    "eventsPerLongSession": 900,
+    "longEvents": 45000,
+    "shortSeededEvents": 3200,
+    "seededEvents": 48200,
+    "shortSessions": 10,
+    "eventsPerShortSession": 320,
+    "appendedEvents": 30,
+    "appendFailures": 0,
+    "cycles": 30,
+    "requestedCycles": 30,
+    "partialCycles": 0,
+    "globalResidentMB": 32,
+    "coldKeepLastEvents": 256,
+    "coldKeepLastMB": 4,
+    "sliceBudgetMs": 8,
+    "indexSlicesPerSession": 4,
+    "indexBuildsPerTick": 2,
+    "textSize": 1024,
+    "truncatedByWall": false,
+    "wallLimitMs": 60000,
+    "elapsedMs": 3392
+  },
+  "memory": {
+    "start": {
+      "rssMB": 349.32,
+      "heapTotalMB": 133.02,
+      "heapUsedMB": 92.63,
+      "externalMB": 68.19,
+      "arrayBuffersMB": 0
+    },
+    "endOfCycles": {
+      "rssMB": 374.59,
+      "heapTotalMB": 133.73,
+      "heapUsedMB": 70.95,
+      "externalMB": 82.82,
+      "arrayBuffersMB": 0
+    },
+    "end": {
+      "rssMB": 373.7,
+      "heapTotalMB": 134.23,
+      "heapUsedMB": 75.64,
+      "externalMB": 82.82,
+      "arrayBuffersMB": 0
+    },
+    "peakRssMB": 397.1,
+    "heapLimitMB": 608,
+    "samples": [
+      {
+        "round": 0,
+        "rssMB": 342.11,
+        "heapTotalMB": 134.46,
+        "heapUsedMB": 91.52,
+        "externalMB": 54.76,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 1,
+        "rssMB": 334.7,
+        "heapTotalMB": 134.71,
+        "heapUsedMB": 69.09,
+        "externalMB": 66.22,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 2,
+        "rssMB": 344.88,
+        "heapTotalMB": 134.71,
+        "heapUsedMB": 72.31,
+        "externalMB": 57.12,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 3,
+        "rssMB": 356.56,
+        "heapTotalMB": 134.71,
+        "heapUsedMB": 76.04,
+        "externalMB": 68.57,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 4,
+        "rssMB": 368.3,
+        "heapTotalMB": 134.96,
+        "heapUsedMB": 79.1,
+        "externalMB": 80.02,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 5,
+        "rssMB": 351.73,
+        "heapTotalMB": 133.15,
+        "heapUsedMB": 60.81,
+        "externalMB": 82.16,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 6,
+        "rssMB": 314.08,
+        "heapTotalMB": 133.52,
+        "heapUsedMB": 64.31,
+        "externalMB": 27.59,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 7,
+        "rssMB": 325.59,
+        "heapTotalMB": 133.89,
+        "heapUsedMB": 67.22,
+        "externalMB": 39.04,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 8,
+        "rssMB": 337.07,
+        "heapTotalMB": 134.27,
+        "heapUsedMB": 70.14,
+        "externalMB": 50.5,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 9,
+        "rssMB": 348.61,
+        "heapTotalMB": 134.64,
+        "heapUsedMB": 73.77,
+        "externalMB": 61.95,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 10,
+        "rssMB": 360.32,
+        "heapTotalMB": 135.67,
+        "heapUsedMB": 76.82,
+        "externalMB": 73.41,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 11,
+        "rssMB": 371.82,
+        "heapTotalMB": 136.71,
+        "heapUsedMB": 79.89,
+        "externalMB": 84.86,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 12,
+        "rssMB": 346.5,
+        "heapTotalMB": 133.52,
+        "heapUsedMB": 62.01,
+        "externalMB": 96.31,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 13,
+        "rssMB": 331.28,
+        "heapTotalMB": 133.89,
+        "heapUsedMB": 65.08,
+        "externalMB": 44.77,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 14,
+        "rssMB": 342.82,
+        "heapTotalMB": 134.27,
+        "heapUsedMB": 68.18,
+        "externalMB": 56.22,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 15,
+        "rssMB": 354.61,
+        "heapTotalMB": 134.64,
+        "heapUsedMB": 71.92,
+        "externalMB": 67.68,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 16,
+        "rssMB": 369.83,
+        "heapTotalMB": 135.67,
+        "heapUsedMB": 75.67,
+        "externalMB": 82.82,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 17,
+        "rssMB": 381.32,
+        "heapTotalMB": 136.71,
+        "heapUsedMB": 78.72,
+        "externalMB": 94.27,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 18,
+        "rssMB": 397.1,
+        "heapTotalMB": 137.99,
+        "heapUsedMB": 82.78,
+        "externalMB": 109.42,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 19,
+        "rssMB": 351.16,
+        "heapTotalMB": 125.83,
+        "heapUsedMB": 40.78,
+        "externalMB": 90.86,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 20,
+        "rssMB": 318.09,
+        "heapTotalMB": 126.86,
+        "heapUsedMB": 44.15,
+        "externalMB": 31.28,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 21,
+        "rssMB": 333.77,
+        "heapTotalMB": 127.9,
+        "heapUsedMB": 48.23,
+        "externalMB": 46.43,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 22,
+        "rssMB": 345.26,
+        "heapTotalMB": 128.37,
+        "heapUsedMB": 51.67,
+        "externalMB": 57.88,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 23,
+        "rssMB": 360.52,
+        "heapTotalMB": 128.86,
+        "heapUsedMB": 55.3,
+        "externalMB": 73.03,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 24,
+        "rssMB": 368.16,
+        "heapTotalMB": 129.75,
+        "heapUsedMB": 59.1,
+        "externalMB": 79.72,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 25,
+        "rssMB": 371.11,
+        "heapTotalMB": 131.03,
+        "heapUsedMB": 62,
+        "externalMB": 81.76,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 26,
+        "rssMB": 371.75,
+        "heapTotalMB": 131.58,
+        "heapUsedMB": 63.91,
+        "externalMB": 81.76,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 27,
+        "rssMB": 373.34,
+        "heapTotalMB": 132.53,
+        "heapUsedMB": 66.97,
+        "externalMB": 82.82,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 28,
+        "rssMB": 373.96,
+        "heapTotalMB": 133.12,
+        "heapUsedMB": 68.94,
+        "externalMB": 82.82,
+        "arrayBuffersMB": 0
+      },
+      {
+        "round": 29,
+        "rssMB": 374.59,
+        "heapTotalMB": 133.73,
+        "heapUsedMB": 70.95,
+        "externalMB": 82.82,
+        "arrayBuffersMB": 0
+      }
+    ],
+    "forcedGC": false,
+    "heapSnapshot": false
+  },
+  "scheduler": {
+    "slices": 182,
+    "slicesFromTelemetry": 182,
+    "workMs": 595.9,
+    "p95SliceMs": 11.37,
+    "p99SliceMs": 12.65,
+    "maxSliceMs": 13.06,
+    "slicesOver8ms": 36,
+    "slicesOver16ms": 0,
+    "maxOverrunMs": 5.06,
+    "telemetryOverruns": 0,
+    "telemetryMaxSliceMs": 13.05
+  },
+  "eventEstimate": {
+    "lastMB": 48.5,
+    "plateauMB": 49.38,
+    "tailMinMB": 48.5,
+    "tailMaxMB": 53.3,
+    "tailDeltaMB": 4.8,
+    "plateaued": false,
+    "seriesMB": [
+      114.7,
+      111.9,
+      109,
+      107,
+      104.1,
+      101.2,
+      99.2,
+      96.3,
+      93.5,
+      90.6,
+      87.7,
+      84.8,
+      82,
+      79.1,
+      76.2,
+      73.4,
+      70.5,
+      67.6,
+      64.8,
+      61.9,
+      59,
+      56.1,
+      53.3,
+      50.4,
+      48.8,
+      48.5,
+      48.5,
+      48.5,
+      48.5,
+      48.5
+    ]
+  },
+  "reclamation": {
+    "longSessions": 50,
+    "longLazySessions": 49,
+    "longReclaimRate": 0.98,
+    "shortCreated": 10,
+    "shortRevoked": 10,
+    "shortReclaimed": 4,
+    "shortReclaimRate": 0.4,
+    "shortStats": [
+      {
+        "id": "short-0",
+        "createdRound": 0,
+        "reclaimed": false,
+        "revoked": true
+      },
+      {
+        "id": "short-1",
+        "createdRound": 3,
+        "reclaimed": false,
+        "revoked": true
+      },
+      {
+        "id": "short-2",
+        "createdRound": 6,
+        "reclaimed": false,
+        "revoked": true
+      },
+      {
+        "id": "short-3",
+        "createdRound": 9,
+        "reclaimed": false,
+        "revoked": true
+      },
+      {
+        "id": "short-4",
+        "createdRound": 12,
+        "reclaimed": false,
+        "revoked": true
+      },
+      {
+        "id": "short-5",
+        "createdRound": 15,
+        "reclaimed": false,
+        "revoked": true
+      },
+      {
+        "id": "short-6",
+        "createdRound": 18,
+        "reclaimed": true,
+        "revoked": true
+      },
+      {
+        "id": "short-7",
+        "createdRound": 21,
+        "reclaimed": true,
+        "revoked": true
+      },
+      {
+        "id": "short-8",
+        "createdRound": 24,
+        "reclaimed": true,
+        "revoked": true
+      },
+      {
+        "id": "short-9",
+        "createdRound": 27,
+        "reclaimed": true,
+        "revoked": true
+      }
+    ]
+  },
+  "reads": {
+    "hydratedReads": 30,
+    "failedReads": 0,
+    "p50Ms": 0.06,
+    "p95Ms": 2.46,
+    "maxMs": 3.462,
+    "finalHydration": {
+      "cached": 256,
+      "limit": 256,
+      "bytes": 13578240,
+      "byteLimit": 67108864
+    }
+  },
+  "reopenDerive": {
+    "id": "long-1",
+    "ms": 16.6,
+    "messages": 901,
+    "error": null
+  },
+  "files": {
+    "checked": 60,
+    "unchanged": 60,
+    "changed": [],
+    "beforeSetSha256": "fef9acd8dc163910b5b40bcd070c26a89fccc9b08a8c463a3de76820321a9107",
+    "afterSetSha256": "fef9acd8dc163910b5b40bcd070c26a89fccc9b08a8c463a3de76820321a9107",
+    "logsReadOnly": true
+  },
+  "warnings": {
+    "count": 1,
+    "sample": [
+      "session-reaper: event budget unmet; estimate 114.7 MiB / 32 MiB; see byReason in C:\\Users\\JIHONG~1\\AppData\\Local\\Temp\\reaper-governor-soak-Xdedyk\\telemetry.jsonl"
+    ]
+  },
+  "rounds": [
+    {
+      "round": 0,
+      "estimateMB": 114.7,
+      "beforeMB": 117.6,
+      "targetMB": 25.6,
+      "plannedOverageMB": 21.5,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 2,
+        "index-deferred": 48,
+        "active": 1
+      },
+      "selected": 50,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 0,
+        "limit": 256,
+        "bytes": 0,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 2,
+        "frames": 2,
+        "bytes": 8320,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 14,
+        "misses": 2,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 22,
+        "workMs": 147.83970000000022,
+        "maxSliceMs": 10.197800000000143,
+        "overruns": 0,
+        "wallMs": 148.82510000000002
+      },
+      "read": {
+        "ok": true,
+        "ms": 3.462,
+        "id": "long-10"
+      },
+      "shortActive": 1
+    },
+    {
+      "round": 1,
+      "estimateMB": 111.9,
+      "beforeMB": 114.8,
+      "targetMB": 25.6,
+      "plannedOverageMB": 21.5,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 3,
+        "index-deferred": 46,
+        "active": 1,
+        "resident": 1
+      },
+      "selected": 49,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 1,
+        "limit": 256,
+        "bytes": 52908,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 4,
+        "frames": 4,
+        "bytes": 2273594,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 36,
+        "misses": 4,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 6,
+        "workMs": 24.67800000000011,
+        "maxSliceMs": 8.058499999999867,
+        "overruns": 0,
+        "wallMs": 24.713500000000067
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.072,
+        "id": "long-10"
+      },
+      "shortActive": 1
+    },
+    {
+      "round": 2,
+      "estimateMB": 109,
+      "beforeMB": 111.9,
+      "targetMB": 25.6,
+      "plannedOverageMB": 21.5,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 2,
+        "index-deferred": 44,
+        "active": 1,
+        "resident": 4
+      },
+      "selected": 46,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 1,
+        "limit": 256,
+        "bytes": 52908,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 6,
+        "frames": 6,
+        "bytes": 2281914,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 50,
+        "misses": 6,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 6,
+        "workMs": 21.17190000000005,
+        "maxSliceMs": 8.251600000000053,
+        "overruns": 0,
+        "wallMs": 21.201700000000073
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.052,
+        "id": "long-10"
+      },
+      "shortActive": 1
+    },
+    {
+      "round": 3,
+      "estimateMB": 107,
+      "beforeMB": 109.8,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.2,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 2,
+        "index-deferred": 43,
+        "active": 1,
+        "resident": 6
+      },
+      "selected": 45,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 1,
+        "limit": 256,
+        "bytes": 52908,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 8,
+        "frames": 8,
+        "bytes": 2290234,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 64,
+        "misses": 8,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 5,
+        "workMs": 22.205000000000155,
+        "maxSliceMs": 12.648200000000088,
+        "overruns": 0,
+        "wallMs": 22.222400000000107
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.047,
+        "id": "long-10"
+      },
+      "shortActive": 2
+    },
+    {
+      "round": 4,
+      "estimateMB": 104.1,
+      "beforeMB": 107,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.2,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 2,
+        "index-deferred": 41,
+        "active": 1,
+        "resident": 8
+      },
+      "selected": 43,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 1,
+        "limit": 256,
+        "bytes": 52908,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 10,
+        "frames": 10,
+        "bytes": 2298554,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 78,
+        "misses": 10,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 5,
+        "workMs": 17.24180000000024,
+        "maxSliceMs": 9.7800000000002,
+        "overruns": 0,
+        "wallMs": 17.257899999999836
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.06,
+        "id": "long-10"
+      },
+      "shortActive": 2
+    },
+    {
+      "round": 5,
+      "estimateMB": 101.2,
+      "beforeMB": 104.1,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.2,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 2,
+        "index-deferred": 39,
+        "active": 1,
+        "resident": 10
+      },
+      "selected": 41,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 1,
+        "limit": 256,
+        "bytes": 52908,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 12,
+        "frames": 12,
+        "bytes": 2306874,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 92,
+        "misses": 12,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 6,
+        "workMs": 20.388499999999567,
+        "maxSliceMs": 8.041600000000017,
+        "overruns": 0,
+        "wallMs": 20.414599999999837
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.099,
+        "id": "long-10"
+      },
+      "shortActive": 2
+    },
+    {
+      "round": 6,
+      "estimateMB": 99.2,
+      "beforeMB": 102.1,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 2,
+        "index-deferred": 38,
+        "active": 1,
+        "resident": 12
+      },
+      "selected": 40,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 1,
+        "limit": 256,
+        "bytes": 52908,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 14,
+        "frames": 14,
+        "bytes": 2315194,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 106,
+        "misses": 14,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 5,
+        "workMs": 18.804000000000087,
+        "maxSliceMs": 10.191000000000031,
+        "overruns": 0,
+        "wallMs": 18.832799999999907
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.058,
+        "id": "long-10"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 7,
+      "estimateMB": 96.3,
+      "beforeMB": 99.2,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 2,
+        "index-deferred": 36,
+        "active": 1,
+        "resident": 14
+      },
+      "selected": 38,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 1,
+        "limit": 256,
+        "bytes": 52908,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 16,
+        "frames": 16,
+        "bytes": 2323514,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 120,
+        "misses": 16,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 5,
+        "workMs": 19.657300000000305,
+        "maxSliceMs": 12.543900000000122,
+        "overruns": 0,
+        "wallMs": 19.694600000000037
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.051,
+        "id": "long-10"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 8,
+      "estimateMB": 93.5,
+      "beforeMB": 96.3,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 2,
+        "index-deferred": 34,
+        "active": 1,
+        "resident": 16
+      },
+      "selected": 36,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 1,
+        "limit": 256,
+        "bytes": 52908,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 18,
+        "frames": 18,
+        "bytes": 2331834,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 134,
+        "misses": 18,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 6,
+        "workMs": 19.642299999999977,
+        "maxSliceMs": 8.027299999999968,
+        "overruns": 0,
+        "wallMs": 19.665500000000065
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.111,
+        "id": "long-10"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 9,
+      "estimateMB": 90.6,
+      "beforeMB": 93.5,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 3,
+        "index-deferred": 32,
+        "active": 1,
+        "resident": 17
+      },
+      "selected": 35,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 1,
+        "limit": 256,
+        "bytes": 52908,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 20,
+        "frames": 20,
+        "bytes": 2340154,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 155,
+        "misses": 20,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 6,
+        "workMs": 18.287099999999782,
+        "maxSliceMs": 9.526799999999866,
+        "overruns": 0,
+        "wallMs": 18.311500000000024
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.084,
+        "id": "long-10"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 10,
+      "estimateMB": 87.7,
+      "beforeMB": 90.6,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 3,
+        "index-deferred": 30,
+        "active": 1,
+        "resident": 19
+      },
+      "selected": 33,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 1,
+        "limit": 256,
+        "bytes": 52908,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 22,
+        "frames": 22,
+        "bytes": 2348474,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 176,
+        "misses": 22,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 6,
+        "workMs": 17.05049999999983,
+        "maxSliceMs": 12.050499999999829,
+        "overruns": 0,
+        "wallMs": 17.077199999999948
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.045,
+        "id": "long-10"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 11,
+      "estimateMB": 84.8,
+      "beforeMB": 87.7,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 3,
+        "index-deferred": 28,
+        "active": 1,
+        "resident": 21
+      },
+      "selected": 31,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 1,
+        "limit": 256,
+        "bytes": 52908,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 24,
+        "frames": 24,
+        "bytes": 2356794,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 197,
+        "misses": 24,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 6,
+        "workMs": 15.343799999999874,
+        "maxSliceMs": 10.450199999999995,
+        "overruns": 0,
+        "wallMs": 15.365499999999884
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.037,
+        "id": "long-10"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 12,
+      "estimateMB": 82,
+      "beforeMB": 84.8,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 2,
+        "index-deferred": 26,
+        "active": 1,
+        "resident": 24
+      },
+      "selected": 28,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 1,
+        "limit": 256,
+        "bytes": 52908,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 26,
+        "frames": 26,
+        "bytes": 2365114,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 211,
+        "misses": 26,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 6,
+        "workMs": 20.816100000000233,
+        "maxSliceMs": 11.143000000000029,
+        "overruns": 0,
+        "wallMs": 20.838899999999967
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.099,
+        "id": "long-10"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 13,
+      "estimateMB": 79.1,
+      "beforeMB": 82,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 2,
+        "index-deferred": 24,
+        "active": 1,
+        "resident": 26
+      },
+      "selected": 26,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 1,
+        "limit": 256,
+        "bytes": 52908,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 28,
+        "frames": 28,
+        "bytes": 2373434,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 225,
+        "misses": 28,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 5,
+        "workMs": 17.073199999999815,
+        "maxSliceMs": 11.827299999999923,
+        "overruns": 0,
+        "wallMs": 17.088199999999915
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.109,
+        "id": "long-10"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 14,
+      "estimateMB": 76.2,
+      "beforeMB": 79.1,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 2,
+        "index-deferred": 22,
+        "active": 1,
+        "resident": 28
+      },
+      "selected": 24,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 1,
+        "limit": 256,
+        "bytes": 52908,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 30,
+        "frames": 30,
+        "bytes": 2381754,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 239,
+        "misses": 30,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 5,
+        "workMs": 15.683600000000297,
+        "maxSliceMs": 11.36810000000014,
+        "overruns": 0,
+        "wallMs": 15.704199999999673
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.078,
+        "id": "long-10"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 15,
+      "estimateMB": 73.4,
+      "beforeMB": 76.2,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 2,
+        "index-deferred": 20,
+        "active": 1,
+        "resident": 30
+      },
+      "selected": 22,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 1,
+        "limit": 256,
+        "bytes": 52908,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 32,
+        "frames": 32,
+        "bytes": 2390074,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 253,
+        "misses": 32,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 5,
+        "workMs": 18.8433,
+        "maxSliceMs": 11.10719999999992,
+        "overruns": 0,
+        "wallMs": 18.885699999999815
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.05,
+        "id": "long-10"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 16,
+      "estimateMB": 70.5,
+      "beforeMB": 73.4,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 3,
+        "index-deferred": 18,
+        "active": 1,
+        "resident": 31
+      },
+      "selected": 21,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 1,
+        "limit": 256,
+        "bytes": 52908,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 34,
+        "frames": 34,
+        "bytes": 2398394,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 274,
+        "misses": 34,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 6,
+        "workMs": 18.0938000000001,
+        "maxSliceMs": 13.052599999999984,
+        "overruns": 0,
+        "wallMs": 18.119700000000194
+      },
+      "read": {
+        "ok": true,
+        "ms": 1.969,
+        "id": "long-4"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 17,
+      "estimateMB": 67.6,
+      "beforeMB": 70.5,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 3,
+        "index-deferred": 16,
+        "active": 1,
+        "resident": 33
+      },
+      "selected": 19,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 2,
+        "limit": 256,
+        "bytes": 105772,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 36,
+        "frames": 36,
+        "bytes": 4661866,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 296,
+        "misses": 36,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 6,
+        "workMs": 16.010899999999765,
+        "maxSliceMs": 11.578099999999722,
+        "overruns": 0,
+        "wallMs": 16.032700000000204
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.109,
+        "id": "long-4"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 18,
+      "estimateMB": 64.8,
+      "beforeMB": 67.6,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 3,
+        "index-deferred": 14,
+        "active": 1,
+        "resident": 35
+      },
+      "selected": 17,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 2,
+        "limit": 256,
+        "bytes": 105772,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 38,
+        "frames": 38,
+        "bytes": 4670186,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 317,
+        "misses": 38,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 6,
+        "workMs": 17.352699999999913,
+        "maxSliceMs": 11.79930000000013,
+        "overruns": 0,
+        "wallMs": 17.37429999999995
+      },
+      "read": {
+        "ok": true,
+        "ms": 2.46,
+        "id": "long-3"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 19,
+      "estimateMB": 61.9,
+      "beforeMB": 64.8,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 3,
+        "index-deferred": 12,
+        "active": 1,
+        "resident": 37
+      },
+      "selected": 15,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 3,
+        "limit": 256,
+        "bytes": 158636,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 40,
+        "frames": 40,
+        "bytes": 6933658,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 339,
+        "misses": 40,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 6,
+        "workMs": 17.3112000000001,
+        "maxSliceMs": 11.586499999999887,
+        "overruns": 0,
+        "wallMs": 17.333799999999883
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.096,
+        "id": "long-3"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 20,
+      "estimateMB": 59,
+      "beforeMB": 61.9,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 3,
+        "index-deferred": 10,
+        "active": 1,
+        "resident": 39
+      },
+      "selected": 13,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 3,
+        "limit": 256,
+        "bytes": 158636,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 42,
+        "frames": 42,
+        "bytes": 6941978,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 360,
+        "misses": 42,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 6,
+        "workMs": 22.887700000000223,
+        "maxSliceMs": 8.226999999999862,
+        "overruns": 0,
+        "wallMs": 22.98869999999988
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.102,
+        "id": "long-3"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 21,
+      "estimateMB": 56.1,
+      "beforeMB": 59,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 2,
+        "index-deferred": 8,
+        "active": 1,
+        "resident": 42
+      },
+      "selected": 10,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 3,
+        "limit": 256,
+        "bytes": 158636,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 44,
+        "frames": 44,
+        "bytes": 6950298,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 374,
+        "misses": 44,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 5,
+        "workMs": 17.60269999999946,
+        "maxSliceMs": 12.439899999999852,
+        "overruns": 0,
+        "wallMs": 17.6262999999999
+      },
+      "read": {
+        "ok": true,
+        "ms": 1.719,
+        "id": "long-2"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 22,
+      "estimateMB": 53.3,
+      "beforeMB": 56.1,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 3,
+        "index-deferred": 6,
+        "active": 1,
+        "resident": 43
+      },
+      "selected": 9,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 4,
+        "limit": 256,
+        "bytes": 211500,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 46,
+        "frames": 46,
+        "bytes": 9213770,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 396,
+        "misses": 46,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 6,
+        "workMs": 13.394800000000032,
+        "maxSliceMs": 10.729500000000371,
+        "overruns": 0,
+        "wallMs": 13.41190000000006
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.049,
+        "id": "long-2"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 23,
+      "estimateMB": 50.4,
+      "beforeMB": 53.3,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 3,
+        "index-deferred": 4,
+        "active": 1,
+        "resident": 45
+      },
+      "selected": 7,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 4,
+        "limit": 256,
+        "bytes": 211500,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 48,
+        "frames": 48,
+        "bytes": 9222090,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 417,
+        "misses": 48,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 6,
+        "workMs": 13.632700000000114,
+        "maxSliceMs": 11.116100000000188,
+        "overruns": 0,
+        "wallMs": 13.64810000000034
+      },
+      "read": {
+        "ok": true,
+        "ms": 1.844,
+        "id": "long-1"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 24,
+      "estimateMB": 48.8,
+      "beforeMB": 50.4,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 3,
+        "index-deferred": 2,
+        "active": 1,
+        "resident": 47
+      },
+      "selected": 5,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 5,
+        "limit": 256,
+        "bytes": 264364,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 50,
+        "frames": 50,
+        "bytes": 11485562,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 434,
+        "misses": 50,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 5,
+        "workMs": 11.047499999999673,
+        "maxSliceMs": 8.633499999999913,
+        "overruns": 0,
+        "wallMs": 11.063300000000254
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.057,
+        "id": "long-1"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 25,
+      "estimateMB": 48.5,
+      "beforeMB": 48.8,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 3,
+        "active": 1,
+        "resident": 49
+      },
+      "selected": 3,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 5,
+        "limit": 256,
+        "bytes": 264364,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 52,
+        "frames": 52,
+        "bytes": 11493882,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 445,
+        "misses": 52,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 5,
+        "workMs": 5.861000000000331,
+        "maxSliceMs": 4.331900000000132,
+        "overruns": 0,
+        "wallMs": 5.875599999999849
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.043,
+        "id": "long-1"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 26,
+      "estimateMB": 48.5,
+      "beforeMB": 48.5,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 1,
+        "active": 1,
+        "resident": 51
+      },
+      "selected": 1,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 5,
+        "limit": 256,
+        "bytes": 264364,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 52,
+        "frames": 52,
+        "bytes": 11493882,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 452,
+        "misses": 52,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 5,
+        "workMs": 1.862699999999677,
+        "maxSliceMs": 0.628400000000056,
+        "overruns": 0,
+        "wallMs": 1.8777000000000044
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.055,
+        "id": "long-1"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 27,
+      "estimateMB": 48.5,
+      "beforeMB": 48.7,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 2,
+        "active": 1,
+        "resident": 50
+      },
+      "selected": 2,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 5,
+        "limit": 256,
+        "bytes": 264364,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 53,
+        "frames": 53,
+        "bytes": 11498042,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 461,
+        "misses": 53,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 5,
+        "workMs": 3.7465999999994892,
+        "maxSliceMs": 2.381199999999808,
+        "overruns": 0,
+        "wallMs": 3.7552999999998065
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.038,
+        "id": "long-1"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 28,
+      "estimateMB": 48.5,
+      "beforeMB": 48.5,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 1,
+        "active": 1,
+        "resident": 51
+      },
+      "selected": 1,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 5,
+        "limit": 256,
+        "bytes": 264364,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 53,
+        "frames": 53,
+        "bytes": 11498042,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 468,
+        "misses": 53,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 5,
+        "workMs": 1.0422999999996136,
+        "maxSliceMs": 0.3142000000002554,
+        "overruns": 0,
+        "wallMs": 1.0480000000002292
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.058,
+        "id": "long-1"
+      },
+      "shortActive": 3
+    },
+    {
+      "round": 29,
+      "estimateMB": 48.5,
+      "beforeMB": 48.5,
+      "targetMB": 25.6,
+      "plannedOverageMB": 22.9,
+      "status": "unmet",
+      "byReason": {
+        "lazy": 1,
+        "active": 1,
+        "resident": 51
+      },
+      "selected": 1,
+      "partial": null,
+      "workCapped": null,
+      "hydration": {
+        "cached": 5,
+        "limit": 256,
+        "bytes": 264364,
+        "byteLimit": 67108864
+      },
+      "indexPool": {
+        "entries": 53,
+        "frames": 53,
+        "bytes": 11498042,
+        "limit": 64,
+        "byteLimit": 67108864,
+        "hits": 475,
+        "misses": 53,
+        "evictions": 0,
+        "coldOnly": false,
+        "oversizedActiveReader": false
+      },
+      "scheduler": {
+        "slices": 5,
+        "workMs": 1.3147000000003572,
+        "maxSliceMs": 0.4933000000000902,
+        "overruns": 0,
+        "wallMs": 1.3306000000002314
+      },
+      "read": {
+        "ok": true,
+        "ms": 0.03,
+        "id": "long-1"
+      },
+      "shortActive": 3
+    }
+  ],
+  "largeSynthetic": {
+    "events": 300000,
+    "frames": 300,
+    "compressedBytes": 15205190,
+    "sha256": "a0bbe0f3ea1e76b6e58c8f22a7fe449f3671474d7ee74ceb8d42e0f7441a6fbf",
+    "generationMs": 896.9,
+    "indexScanMs": 166.4,
+    "indexFrames": 300,
+    "indexScans": 20,
+    "indexComplete": true,
+    "indexError": null,
+    "retainedFullPayload": false
+  },
+  "limitations": [
+    "Short synthetic soak, not a 30-minute production soak; no real model, tools, or production session payloads.",
+    "Manual synchronous runner: slice p95/p99 measure governor pumps, not full host scheduling, GC pauses, or client latency.",
+    "Appended events are in-memory only; seeded zstd logs are not rewritten, so disk-index reaping does not cover those append-only events.",
+    "Short/new sessions have real seeded logs but are announced after governor start; this is a synthetic new-session path, not the host SessionStore creation/fork path.",
+    "File hashes cover all seeded logs; they prove the governor did not rewrite them, not that every host write path is read-only.",
+    "No forced GC and no heap snapshot; memory numbers are process.memoryUsage snapshots and may be retained by V8.",
+    "The 60 s deadline is enforced between cooperative work slices; a synchronous frame/zstd/compression call can overrun by one slice, and partial cycle counts are reported as returned.",
+    "Machine-specific timing; compare only within this run and do not present it as a production SLO.",
+    "Optional --large only generates/scans a chunked 300,000-event synthetic log; it is not a full governor cycle over that log."
+  ]
+}

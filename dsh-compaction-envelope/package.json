@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Give compaction summarizer calls the conversation's routed reasoning effort so they reuse the provider prompt cache.",
+  "description": "Supply the conversation's routed reasoning effort to compaction summary calls that omit it.",
   "exports": { ".": "./index.js", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
   "files": ["index.js", "envelope.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "README.md"],
   "scripts": { "test": "node --test test/*.test.js" },

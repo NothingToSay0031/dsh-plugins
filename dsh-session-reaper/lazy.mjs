@@ -365,7 +365,7 @@ export function createLogIndex(file, options = {}) {
       // input and 30 MB of text, so 64 of them would be gigabytes of work in a single tick before the
       // budget was consulted. A wide frame asks the clock every time.
       const wide = frame.end - start > (1 << 18);
-      if ((wide || (added & 63) === 0) && Date.now() - startedAt >= budgetMs) break;
+      if (((budgetMs > 0 && budgetMs <= 10) || wide || (added & 63) === 0) && Date.now() - startedAt >= budgetMs) break;
     }
     complete = scannedTo >= size;
     // The scan owns the bytes; the table does not need them once it covers the file. Keeping the
@@ -732,6 +732,16 @@ export function createLogIndex(file, options = {}) {
         + (readBuffer?.buffer.byteLength ?? 0) + cachedTextBytes
         + (cachedSeqs?.length ?? 0) * 96;
     },
+    /** Drop derived I/O buffers without throwing away the frame table or its scan progress. */
+    releaseBuffers() {
+      window = null;
+      readBuffer = null;
+      readStart = -1;
+      cachedIndex = -1;
+      cachedSeqs = null;
+      cachedLines = null;
+      cachedTextBytes = 0;
+    },
     advance,
     fileSize,
     scanState,
@@ -751,10 +761,8 @@ export function createLogIndex(file, options = {}) {
       }
       throw new Error(`seq ${seq} mapped to frame ${index} but absent from it`);
     },
-    close(save = true) {
-      // A stale table must not be persisted: the next start would adopt offsets that no longer match
-      // the file. (`loadCache` would reject it, but the write is pointless.)
-      if (save && !stale) saveCache();
+    /** Release only OS/I/O resources; the bounded decoded frame and table remain reusable. */
+    closeFd() {
       if (fd !== undefined) {
         try {
           fs.closeSync(fd);
@@ -766,6 +774,12 @@ export function createLogIndex(file, options = {}) {
       window = null;
       readBuffer = null;
       readStart = -1;
+    },
+    close(save = true) {
+      // A stale table must not be persisted: the next start would adopt offsets that no longer match
+      // the file. (`loadCache` would reject it, but the write is pointless.)
+      if (save && !stale) saveCache();
+      this.closeFd();
       cachedIndex = -1;
       cachedSeqs = null;
       cachedLines = null;
@@ -968,6 +982,8 @@ export function measuredSizeOf(value) {
 }
 
 function loadEvent(seq, hydrate) {
+  // An O(1), plugin-owned timestamp protects recently read views, including hydration-cache hits.
+  hydrate.touch?.();
   const key = cacheKey(seq, hydrate);
   // Disposed pool generations remain readable, but cannot rebuild a per-generation payload LRU.
   if (hydrate.cacheAllowed === false) {
@@ -1215,6 +1231,40 @@ const SIZES = new WeakMap();
  * @param event - a log entry, plain or substituted.
  * @returns approximate retained bytes.
  */
+/** Yield while weighing a newly seen plain JSON event; never invoke accessors or serialize it. */
+export function* measureEventBytes(event, quantum = 128) {
+  if (!event || typeof event !== 'object') return 0;
+  if (event.__lazy === true || SIZES.has(event)) return eventBytes(event);
+  let total = 0, work = 0;
+  const seen = new WeakSet();
+  const stack = [{ value: event }];
+  while (stack.length) {
+    const frame = stack[stack.length - 1];
+    if (!frame.keys) {
+      const value = frame.value;
+      if (value === null || value === undefined) { stack.pop(); continue; }
+      if (typeof value === 'string') { total += 16 + value.length * 2; stack.pop(); continue; }
+      if (typeof value === 'number' || typeof value === 'boolean') { total += 8; stack.pop(); continue; }
+      if (typeof value !== 'object' || seen.has(value)) { stack.pop(); continue; }
+      seen.add(value);
+      total += 32;
+      frame.array = Array.isArray(value);
+      frame.keys = frame.array ? true : Object.keys(value);
+      frame.length = frame.array ? value.length : frame.keys.length;
+      frame.at = 0;
+    }
+    if (frame.at >= frame.length) { stack.pop(); continue; }
+    const key = frame.array ? String(frame.at++) : frame.keys[frame.at++];
+    if (!frame.array) total += 16 + key.length * 2;
+    const descriptor = Object.getOwnPropertyDescriptor(frame.value, key);
+    if (descriptor && Object.hasOwn(descriptor, 'value')) stack.push({ value: descriptor.value });
+    else if (descriptor) { total = Infinity; break; }
+    if (++work >= quantum) { work = 0; yield; }
+  }
+  SIZES.set(event, total);
+  return total;
+}
+
 export function eventBytes(event) {
   if (event === null || typeof event !== 'object') return 0;
   if (event.__lazy === true) return typeof event.__bytes === 'number' ? event.__bytes : 128;

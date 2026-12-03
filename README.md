@@ -4,14 +4,14 @@ DeepSeek Harness（DSH）的独立插件集合。每个插件自包含，不修�
 
 | 插件 | 简介 |
 | --- | --- |
-| [dsh-compaction-envelope](dsh-compaction-envelope/) | 让压缩摘要请求继承会话的思考强度，命中提供方 prompt cache |
-| [dsh-agent-control-center](dsh-agent-control-center/) | 按模型设置压缩触发点，并统一设置子代理候选模型与思考强度（取代旧的 dsh-compaction-targets） |
+| [dsh-compaction-envelope](dsh-compaction-envelope/) | 为压缩摘要请求补充会话路由的思考强度 |
+| [dsh-agent-control-center](dsh-agent-control-center/) | 代理调度台：按模型设置压缩触发点，统一设置子代理候选模型与思考强度，并精简模型工具列表 |
 | [dsh-material](dsh-material/) | 客户端材质层：渐变、半透明、毛玻璃，十四套配色与三条调节滑杆 |
 | [dsh-model-control](dsh-model-control/) | 切换模型自动用最高思考强度；逐回复显示实际模型标签 |
-| [dsh-model-history](dsh-model-history/) | 只读记录会话实际使用的模型与思考强度 |
-| [dsh-model-prompt-rules](dsh-model-prompt-rules/) | 按模型 id 给系统提示词注入额外文本，支持前缀/后缀/包含/正则等匹配与具名插入位置 |
+| [dsh-model-history](dsh-model-history/) | 记录会话最近 200 次模型配置变化 |
+| [dsh-model-prompt-rules](dsh-model-prompt-rules/) | 按模型或提供方匹配规则，在指定位置插入系统提示词 |
 | [dsh-session-collab](dsh-session-collab/) | 独立会话间的自主协作，按任务难度选择模型 |
-| [dsh-session-reaper](dsh-session-reaper/) | 历史会话载荷按需回读，内存压力下驱逐宿主缓存 |
+| [dsh-session-reaper](dsh-session-reaper/) | 按软预算回收冷会话载荷与插件可重建缓存 |
 
 ## 通用安装方式
 

@@ -66,8 +66,9 @@ test('a request header changes the state but not the reply view', () => {
   assert.equal(state.currentRequest.reasoningEffort, 'max');
 });
 
-test('projection wire view exposes only the reply map', () => {
+test('reply provenance remains available to conversation details but is excluded from Session summaries', () => {
   const state = { currentRequest: { provider: 'p', model: 'm', reasoningEffort: null, seq: 1 }, replies: { a: { provider: 'p', model: 'm', reasoningEffort: null, effortKnown: true, requestSeq: 1, messageSeq: 2, turn: 1, step: 1 } } };
   assert.deepEqual(provenanceProjection.wire.view(state), state.replies);
   assert.equal(provenanceProjection.key, 'localModelReplyProvenance');
+  assert.equal(provenanceProjection.wire.summary, false, 'all-Session lists must not carry per-reply history');
 });

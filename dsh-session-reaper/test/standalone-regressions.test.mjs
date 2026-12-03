@@ -267,6 +267,7 @@ test('residual reads reuse one retired table after close without repopulating hy
   assert.equal(calls, 2);
   const retiredIndex = env.retired.entries.get(owner).index;
   const close = t.mock.method(retiredIndex, 'close');
+  const closeFd = t.mock.method(retiredIndex, 'closeFd');
   for (let i = 0; i < 3; i++) {
     assert.deepEqual(view.data, source.events[0].data);
     assert.deepEqual(owner.hydrate(2).data, source.events[2].data);
@@ -275,8 +276,14 @@ test('residual reads reuse one retired table after close without repopulating hy
     assertNoHydration();
   }
   assert.equal(calls, 8);
+  // Reuse the same bounded table/frame, releasing only fd and transient I/O per idle read.
   assert.equal(close.mock.callCount(), 0);
+  assert.equal(closeFd.mock.callCount(), 6);
   assert.equal(pool.stats().entries, 0);
+  // Closing the residual operation also releases the real OS descriptor before store teardown.
+  const closes = t.mock.method(fs, 'closeSync');
+  assert.deepEqual(view.data, source.events[0].data);
+  assert.ok(closes.mock.callCount() > 0);
 });
 
 test('closed pool generations share a single idle retired table and close superseded readers', t => {

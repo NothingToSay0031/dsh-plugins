@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Model tool list filtering",
+    "description": "Trims model-facing agent and job lists: list_agents omits subagents idle for over 24 hours by default, and job_list omits jobs finished over 6 hours ago. The root, caller, running agents and diagnostics remain visible. Data, UI lists, messaging and job output remain unchanged."
+  }
+}

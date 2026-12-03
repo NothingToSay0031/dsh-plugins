@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { resolveLegacySession, residencyFor, verifyLegacySession, RESIDENCY } from '../residency.mjs';
+import { resolveLegacySession, residencyFor, verifyDerivedCacheSession, verifyLegacySession, RESIDENCY } from '../residency.mjs';
 
 const installDir = process.env.DSH_INSTALL_DIR;
 const needsElectron = !process.versions.electron && /\.asar(?:[\\/]|$)/i.test(installDir ?? '');
@@ -147,6 +147,49 @@ test('probe rejects append implementations that retain a stale full snapshot', (
     }
   }
   assert.equal(verifyLegacySession(BrokenAppend), false);
+});
+
+test('cache APIs stay absent when only the legacy replace seam is verified', () => {
+  assert.equal(verifyDerivedCacheSession(FixtureSession), false);
+  const adapter = residencyFor(new FixtureSession(), FixtureSession);
+  assert.equal(adapter.mode, 'legacy-verified-capability');
+  assert.equal(adapter.cacheInfo, undefined);
+  assert.equal(adapter.projectedAt, undefined);
+  assert.equal(adapter.dropDerived, undefined);
+});
+
+test('derived cache adapter reports counts and drops only the rebuilable cache', installed, () => {
+  assert.equal(verifyDerivedCacheSession(Session), true);
+  assert.equal(Session.prototype.cacheInfo, undefined);
+  const session = Session.create('cache-api-test');
+  session.append('user/message', {
+    id: 'api-one', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'api' }],
+  }, { surfaceOp: 'append' });
+  const derived = session.deriveMessages();
+  const adapter = residencyFor(session, Session);
+  const log = Object.getOwnPropertyDescriptor(session, 'log').value;
+  const info = adapter.cacheInfo();
+  assert.equal(info.derivedMessages, derived.length);
+  assert.equal(info.derivedNodes, 1);
+  assert.equal(info.surfaceNodes, 1);
+  assert.equal(info.projectedMessages, 0);
+  assert.equal(info.projectedReclaimable, false);
+  assert.equal(info.droppable, true);
+  assert.deepEqual([...info.derivedNodeSeqs], [0]);
+  assert.deepEqual([...info.projectedSeqs], []);
+  assert.equal(adapter.projectedAt(0), false);
+  const before = Object.getOwnPropertyDescriptor(session, 'derived').value;
+  assert.equal(adapter.dropDerived([], log.length), false);
+  assert.equal(adapter.dropDerived(log, log.length + 1), false);
+  assert.strictEqual(Object.getOwnPropertyDescriptor(session, 'derived').value, before);
+  assert.equal(adapter.dropDerived(log, log.length), true);
+  const after = Object.getOwnPropertyDescriptor(session, 'derived').value;
+  assert.notStrictEqual(after, before);
+  assert.equal(after.length, 0);
+  assert.equal(Object.getOwnPropertyDescriptor(session, 'derivedNodes').value, 0);
+  assert.equal(adapter.cacheInfo().derivedMessages, 0);
+  assert.equal(session.deriveMessages().length, derived.length);
+  assert.equal(Session.prototype[RESIDENCY], undefined);
 });
 
 test('real legacy replacement invalidates only the owned snapshot and preserves append behavior', installed, () => {

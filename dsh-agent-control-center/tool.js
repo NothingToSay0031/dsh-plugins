@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import { delegationSchema, discoverySchema, objectSchema, fail } from './router-contracts.js';
 
-export const name = 'local-subagent-router-tool';
-export const inject = ['tools', 'subagents', 'subagentRouter'];
+export const name = 'local-agent-control-center-tool';
+export const inject = ['tools', 'subagents', 'agentControlCenterRouter'];
 const text = z.string().min(1);
 export const toolConfigSchema = z.object({
   provider: text, toolName: text.default('subagent'), modelSelection: z.boolean().default(false), modelDiscovery: z.boolean().default(false),
@@ -16,7 +16,7 @@ export function apply(ctx, rawConfig) {
   const config = toolConfigSchema.parse(rawConfig);
   const choices = config.allowedAgentPresets;
   if (choices && (new Set(choices).size !== choices.length || (config.agentPreset && !choices.includes(config.agentPreset)))) fail('INVALID_PRESET_CHOICES', 'Preset choices must be unique and contain the configured default preset.');
-  const router = () => ctx.subagentRouter;
+  const router = () => ctx.agentControlCenterRouter;
   let mounted;
   function mount(provider) {
     if (!provider.capabilities.agentOptions) fail('UNSUPPORTED_PROVIDER', `Subagent provider ${config.provider} does not support model selection.`);

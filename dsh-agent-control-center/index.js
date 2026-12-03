@@ -4,10 +4,10 @@ import { readUpstreamPresets } from './preset-baseline.js';
 import { installRouter } from './router-host.js';
 import { createCombinedSaver } from './combined-save.js';
 
-export const name = 'compaction-targets';
+export const name = 'agent-control-center';
 export const inject = ['connection', 'agentPresets', 'storageDomain', 'llm'];
 
-const ROUTE = '/api/compaction-targets';
+const ROUTE = '/api/agent-control-center/compaction';
 
 function jsonResponse(value, status = 200) {
   return Response.json(value, {
@@ -32,7 +32,7 @@ function errorResponse(error) {
     ok: false,
     changed: false,
     error: {
-      code: 'compaction-targets/internal',
+      code: 'agent-control-center/internal',
       message: error instanceof Error ? error.message : String(error),
       details: {},
     },
@@ -140,7 +140,7 @@ export async function apply(ctx) {
               ok: false,
               changed: false,
               error: {
-                code: 'compaction-targets/body',
+                code: 'agent-control-center/body',
                 message: 'SAVE 请求体必须是 JSON',
                 details: {},
               },
@@ -160,5 +160,5 @@ export async function apply(ctx) {
     return () => {
       void dispose();
     };
-  }, 'compaction-targets: /api route');
+  }, 'agent-control-center: /api route');
 }

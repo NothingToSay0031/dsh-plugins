@@ -1,14 +1,14 @@
 (() => {
 function register() {
 window.__ModuleLoader__.load({
-  id: '@local/dsh-compaction-targets',
+  id: '@local/dsh-agent-control-center',
   factory(require) {
     const React = require('react');
     const { IconCompactOutlineRegular, MenuItemButton } = require('@deepseek-ai/dsh-client-ui-primitives');
     const h = React.createElement;
 
-    const NS = 'compactionTargets';
-    const PANEL_ID = 'compaction-targets';
+    const NS = 'agentControlCenter';
+    const PANEL_ID = 'agent-control-center';
     function useSaveState(report, controller, disabled, busy, revision) {
       const ref = React.useRef(controller); ref.current = controller;
       const collect = React.useCallback(() => ref.current.collect(), []);
@@ -23,7 +23,7 @@ window.__ModuleLoader__.load({
         tabsLabel: 'Compaction and subagent settings',
         saveCompaction: 'Save compaction settings',
         saveRouter: 'Save subagent settings',
-        saveScope: 'Saves compaction and routing together.', saveAll: 'Save all settings', allSaved: 'All settings saved.', partialSave: 'Save failed or incomplete. Both drafts are preserved; some settings may already be written. Reload to verify before retrying.',
+        saveScope: 'Applies compaction and subagent routing together.', saveAll: 'Save all settings', allSaved: 'All settings saved.', partialSave: 'Save did not finish. Some settings may have been saved; reload to check.',
         title: 'Compaction targets',
         intro: 'Absolute token targets are converted to the ratio DSH stores. Model windows and output reserves come from llm-pi-ai and are read-only here.',
         model: 'Model',
@@ -37,18 +37,18 @@ window.__ModuleLoader__.load({
         presetsHint: 'The same compaction values are written into each checked Agent preset. All usable presets are checked by default.',
         filesNote: 'The generated preset rows are written to the home layer (~/.dsh/cordis.patch.yml), which the Host applies after the profile layer and therefore wins over it. The hand written profile file is never written by this plugin.',
         profilePath: 'Hand written profile file',
-        prunerNote: 'Besides the compaction values, saving also turns off the tool-result-pruner plugin (tool-result pruning; writes disabled: true) in every checked preset. It is the only change outside this page\'s settings; presets that do not declare the plugin are left unchanged.',
+        prunerNote: 'Saving also disables tool-result pruning in checked presets that declare it and migrates their native subagent tools to Agent control center. Custom subagent implementations are preserved.',
         prunerResult: 'tool-result-pruner: disabled in the checked presets that declare it.',
         defaultPreset: 'default',
         brokenPreset: 'broken',
         overrideExists: 'existing override',
         overrideWillAdd: 'will add override',
         drift: 'differs from the upstream declaration',
-        driftHint: 'The profile row of this preset holds customisations the upstream declaration does not. Declare them in the profile row "compaction-targets" under config.presetOverrides.{id}, or let the save drop them.',
+        driftHint: 'This preset has customizations absent from its upstream definition. Add them to config.presetOverrides.{id} on the profile’s agent-control-center row, or discard them when saving.',
         dropUndeclared: 'Drop the undeclared customisations and rebuild from the upstream declaration',
         driftDropped: 'Rebuilt from the upstream declaration; dropped {count} undeclared customisation(s): {paths}',
         global: 'Global compaction settings',
-        retain: 'Retain tokens',
+        retain: 'Recent conversation to keep (tokens)',
         retainHelp: 'Recent verbatim tail kept after compaction; not summarized.',
         headroom: 'Headroom tokens',
         headroomHelp: 'Safety buffer subtracted from the window.',
@@ -58,21 +58,21 @@ window.__ModuleLoader__.load({
         summarizerUnlimitedHelp: 'Each model then gets its own declared output ceiling; the number above stops applying.',
         reserveHidden: 'The normal output reserve comes from llm-pi-ai maxTokens; this page only reads it.',
         reload: 'Reload',
-        savedRefreshFailed: 'Both settings were saved, but refreshing failed; reload to confirm',
+        savedRefreshFailed: 'Settings were saved, but reloading them failed. Reload to verify.',
         save: 'Save',
         saving: 'Saving…',
         loading: 'Loading…',
         noModels: 'No models were found under any llm-pi-ai provider.',
         error: 'Error',
-        changed: 'Written. A preset revision and the sampled authorization are fixed when a Session starts, so start a new Session for it to take effect.',
-        unchanged: 'No change. The patch was not written.',
+        changed: 'Preset settings saved.',
+        unchanged: 'Settings unchanged.',
         result: 'Save result',
         path: 'Written file (home layer)',
         backup: 'Backup',
         target: 'Target',
         actual: 'Actual',
         appliedPresets: 'Presets',
-        restart: 'Start a new Session for the new preset revision to take effect.',
+        restart: 'Preset changes apply to new sessions.',
         loadFailed: 'Could not load the current compaction targets',
         saveFailed: 'Could not save the compaction targets',
       },
@@ -83,7 +83,7 @@ window.__ModuleLoader__.load({
         tabsLabel: '压缩点与子代理设置',
         saveCompaction: '保存压缩设置',
         saveRouter: '保存子代理设置',
-        saveScope: '统一保存压缩点和子代理设置。', saveAll: '保存全部设置', allSaved: '全部设置已保存。', partialSave: '保存失败或未全部完成。双方草稿均已保留；部分设置可能已写入，请重新读取确认后再重试。',
+        saveScope: '统一保存压缩点和子代理设置。', saveAll: '保存全部设置', allSaved: '全部设置已保存。', partialSave: '保存或刷新失败。部分设置可能已保存，请重新读取确认后再重试。',
         title: '压缩点设置',
         intro: '这里填 token 绝对值，DSH 只保存比例，由插件换算。模型窗口和输出预留来自 llm-pi-ai，页面只读。',
         model: '模型',
@@ -97,18 +97,18 @@ window.__ModuleLoader__.load({
         presetsHint: '同一套压缩值会写进每个勾选的 Agent 预设；默认勾选全部可用预设。',
         filesNote: '生成的预设覆盖写在 home 层（~/.dsh/cordis.patch.yml）：Host 先应用 profile 层再应用 home 层，所以 home 层优先级更高。手工维护的 profile 文件本插件不会写入。',
         profilePath: '手工维护的 profile 文件',
-        prunerNote: '保存除了写入压缩值，还会关闭每个勾选预设的 tool-result-pruner（工具结果剪枝，写入 disabled: true）。这是本页设置之外唯一的改动；预设里没有这个插件时不会新增，保持原样。',
+        prunerNote: '保存还会关闭勾选预设中已有的工具结果剪枝，并将其中的原生子代理工具迁移到代理调度台；自定义子代理实现保持不变。',
         prunerResult: 'tool-result-pruner：勾选的预设中存在该项的都已关闭。',
         defaultPreset: '默认',
         brokenPreset: '不可用',
         overrideExists: '已有覆盖',
         overrideWillAdd: '保存时新增覆盖',
         drift: '与上游声明不一致',
-        driftHint: '这个预设的 profile 覆盖里有上游声明没有的定制。把它写进 profile 的 compaction-targets 行的 config.presetOverrides.{id}，或者在下面勾选丢弃它们。',
+        driftHint: '这个预设包含上游定义中没有的定制。可将其写入 profile 的 agent-control-center 行 config.presetOverrides.{id}，或在保存时丢弃。',
         dropUndeclared: '丢弃未声明的定制，按上游声明重建',
         driftDropped: '已按上游声明重建，丢弃了 {count} 处未声明的定制：{paths}',
         global: '全局压缩设置',
-        retain: '保留尾巴 token',
+        retain: '原样保留的最近对话（token）',
         retainHelp: '压缩后原样保留的最近对话尾部，不总结。',
         headroom: '余量 token',
         headroomHelp: '从窗口扣除的安全缓冲，避免贴近上限。',
@@ -118,21 +118,21 @@ window.__ModuleLoader__.load({
         summarizerUnlimitedHelp: '每个模型用自己声明的输出上限，上面那个数字不再生效。',
         reserveHidden: '正常输出预留由 llm-pi-ai 的 maxTokens 决定，插件只读，不在本页设置。',
         reload: '重新读取',
-        savedRefreshFailed: '两部分设置已保存，但刷新失败；请重新加载确认',
+        savedRefreshFailed: '设置已保存，但重新读取失败；请重新加载查看。',
         save: '保存',
         saving: '保存中…',
         loading: '读取中…',
         noModels: 'llm-pi-ai 的各 provider 下都没有模型清单。',
         error: '错误',
-        changed: '已写入。预设版本和采样到的授权在会话创建时固定，请新建会话后生效。',
-        unchanged: '没有变化，未写文件。',
+        changed: '预设设置已保存。',
+        unchanged: '设置未变更。',
         result: '保存结果',
         path: '写入文件（home 层）',
         backup: '备份',
         target: '目标',
         actual: '实际',
         appliedPresets: '已写预设',
-        restart: '请新建会话，新的预设版本才会生效。',
+        restart: '预设变更在新会话中生效。',
         loadFailed: '读取当前压缩点失败',
         saveFailed: '保存压缩点失败',
       },
@@ -145,9 +145,9 @@ window.__ModuleLoader__.load({
       panel: '子代理路由',
       subtitle: '设置默认模型，并按模型能力安排候选模型与思考强度。',
       instructions: '使用说明',
-      setup: '首次升级后，先在“压缩点”页勾选需要的预设并保存一次，迁移子代理工具，再新建或重新打开父会话。这里先添加候选，再选择默认；之后保存模型设置无需重启。',
-      liveHelp: '在本页保存默认模型和思考强度后，之后新建的 Spawn/Fork 子代理会使用新配置；已经运行的子代理不会切换模型或强度。',
-      sourceHelp: 'Fork 仍继承父会话已完成的上下文。默认情况下 Fork 不会新增模型选择字段；只有原生配置本来启用了选择时才保留这些字段。',
+      setup: '首次使用时，添加候选并选择默认模型和强度，勾选要迁移子代理工具的预设，然后点击顶部“保存全部设置”。新建或重新打开父会话以应用预设；之后保存的路由设置会用于随后创建的子代理。',
+      liveHelp: '保存的路由设置用于新建的 Spawn/Fork 子代理。',
+      sourceHelp: 'Fork 继承父会话已完成的上下文；模型选择字段由预设的工具配置决定。',
       refresh: '重新加载',
       refreshing: '正在重新加载…',
       loading: '正在读取配置和模型…',
@@ -189,7 +189,7 @@ window.__ModuleLoader__.load({
       saving: '正在保存…',
       saved: '配置已保存',
       savedHelp: '之后新建的 Spawn/Fork 子代理将读取已保存配置；运行中的子代理不受影响。',
-      unchanged: '配置已加载；修改后请点击“保存配置”。',
+      unchanged: '配置已加载；修改后请点击顶部“保存全部设置”。',
       unsaved: '有未保存的更改',
       requiredDefault: '请选择默认模型后再保存。',
       saveFailed: '保存失败或结果未确认',
@@ -207,9 +207,9 @@ window.__ModuleLoader__.load({
       panel: 'Subagent routing',
       subtitle: 'Choose a default model and rank candidate models and reasoning efforts by model capability.',
       instructions: 'How it works',
-      setup: 'After upgrading, select the relevant presets in Compaction and save once to migrate delegation tools, then create or reopen the parent session. Add candidates here, then choose the default; subsequent model-setting saves need no restart.',
-      liveHelp: 'After you save a default model and reasoning effort here, newly created Spawn/Fork subagents use the updated settings. Running subagents do not switch models or efforts.',
-      sourceHelp: 'Fork still inherits the parent conversation’s completed context. By default, Fork does not gain model-selection fields; those fields remain only if the original tool configuration enabled them.',
+      setup: 'On first use, add candidates, choose the default model and effort, select presets for subagent-tool migration, then click “Save all settings” at the top. Create or reopen a parent session to apply the preset; later routing saves apply to newly created subagents.',
+      liveHelp: 'Saved routing settings apply to newly created Spawn/Fork subagents.',
+      sourceHelp: 'Fork inherits the parent session’s completed context. Model-selection fields follow the preset’s tool configuration.',
       refresh: 'Reload',
       refreshing: 'Reloading…',
       loading: 'Loading settings and models…',
@@ -251,7 +251,7 @@ window.__ModuleLoader__.load({
       saving: 'Saving…',
       saved: 'Settings saved',
       savedHelp: 'New Spawn/Fork subagents will read the saved settings. Running subagents are unaffected.',
-      unchanged: 'Settings loaded. Use “Save settings” after making changes.',
+      unchanged: 'Settings loaded. Click “Save all settings” at the top after making changes.',
       unsaved: 'Unsaved changes',
       requiredDefault: 'Choose a default model before saving.',
       saveFailed: 'Save failed or outcome unconfirmed',
@@ -679,7 +679,7 @@ window.__ModuleLoader__.load({
       return Number.isFinite(parsed) ? parsed : 0;
     }
 
-    async function request(method, body, endpoint = 'api/compaction-targets') {
+    async function request(method, body, endpoint = 'api/agent-control-center/compaction') {
       const url = new URL(endpoint, document.baseURI || window.location.href);
       const response = await fetch(url, {
         method,
@@ -1025,12 +1025,12 @@ window.__ModuleLoader__.load({
 
     let rpcSequence = 0;
     async function routerApi(method, args = {}, signal) {
-      const rpcId = 'compaction-router-' + Date.now() + '-' + (++rpcSequence);
-      const url = new URL('api/subagent-router', document.baseURI || window.location.href);
+      const rpcId = 'agent-control-center-routing-' + Date.now() + '-' + (++rpcSequence);
+      const url = new URL('api/agent-control-center/routing', document.baseURI || window.location.href);
       const response = await fetch(url, {
         method: 'POST', credentials: 'same-origin', signal,
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ type: 'client-request', rpcId, method: 'subagent-router', payload: { method, args } }),
+        body: JSON.stringify({ type: 'client-request', rpcId, method: 'agent-control-center/routing', payload: { method, args } }),
       });
       let envelope;
       try { envelope = await response.json(); } catch { throw new Error('Invalid subagent router response'); }
@@ -1095,9 +1095,9 @@ window.__ModuleLoader__.load({
             if (typeof locale.bind === 'function') translate = locale.bind(NS);
             ctx.effect(() => () => {
               if (typeof disposeLocale === 'function') disposeLocale();
-            }, 'compaction-targets: locale dictionary');
+            }, 'agent-control-center: locale dictionary');
           } catch (error) {
-            console.error('[compaction-targets] locale registration failed', error);
+            console.error('[agent-control-center] locale registration failed', error);
           }
         }
         const t = (key, vars) => {

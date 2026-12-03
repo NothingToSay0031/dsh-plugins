@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Inject extra system-prompt text into every Session and Agent whose provider/model matches a prefix, suffix, substring, exact value or regular expression.",
+  "description": "Match model IDs, provider IDs or routes and insert configured text into system prompts at selected positions.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

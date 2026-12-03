@@ -1,3 +1,3 @@
 {
-  "meta": { "title": "Session Collaboration", "description": "Agents discover and contact live Sessions autonomously. The sidebar configures candidate models, each candidate's allowed reasoning efforts and the default candidate; collaborators are created from those candidates, lowest to highest capability." }
+  "meta": { "title": "Session Collaboration", "description": "Agents autonomously discover and contact unarchived independent Sessions in the same Host/profile, including idle and closed Sessions. The sidebar configures candidate models, each candidate's allowed reasoning efforts and the default candidate; collaborators are created from those candidates, lowest to highest capability." }
 }

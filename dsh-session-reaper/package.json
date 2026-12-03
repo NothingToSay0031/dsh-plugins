@@ -1,10 +1,10 @@
 {
   "name": "@local/dsh-session-reaper",
-  "version": "0.9.0-dev.2",
+  "version": "0.10.0",
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Keeps historical session payloads on disk and re-reads them on demand, optionally serves large logs as lazy views at open time, and evicts the Host's reusable session caches when memory is tight.",
+  "description": "Manage session payload residency with a global soft budget, reclaim rebuildable caches and schedule work cooperatively.",
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",
@@ -12,6 +12,12 @@
   },
   "files": [
     "index.js",
+    "runtime.mjs",
+    "budget.mjs",
+    "scheduler.mjs",
+    "config.mjs",
+    "migrate-config.mjs",
+    "fork-compat.mjs",
     "lazy.mjs",
     "lazy-open.mjs",
     "index-pool.mjs",
@@ -24,9 +30,10 @@
     "pressure.mjs"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check lazy.mjs && node --check lazy-open.mjs && node --check index-pool.mjs && node --check diagnostics.mjs && node --check residency.mjs && node --check pressure.mjs",
+    "check": "node --check index.js && node --check runtime.mjs && node --check budget.mjs && node --check scheduler.mjs && node --check config.mjs && node --check migrate-config.mjs && node --check fork-compat.mjs && node --check lazy.mjs && node --check lazy-open.mjs && node --check index-pool.mjs && node --check diagnostics.mjs && node --check residency.mjs && node --check pressure.mjs",
     "test": "node --test test/*.test.mjs",
-    "test:installed": "node test/run-installed.mjs"
+    "test:installed": "node test/run-installed.mjs",
+    "bench:governor": "node bench/run-governor-soak.mjs"
   },
   "dsh": {
     "bundle": {

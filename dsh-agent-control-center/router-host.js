@@ -1,29 +1,27 @@
 import { z } from 'zod';
 import { domainSpec } from './router-contracts.js';
-import { SubagentRouter } from './router-core.js';
+import { AgentControlCenterRouter } from './router-core.js';
 
 const envelopeSchema = z.object({
-  type: z.literal('client-request'), rpcId: z.string().min(1), method: z.literal('subagent-router'),
+  type: z.literal('client-request'), rpcId: z.string().min(1), method: z.literal('agent-control-center/routing'),
   payload: z.object({ method: z.enum(['snapshot', 'save']), args: z.unknown() }).strict(),
 }).strict();
 
-// The domain identity is intentionally retained from the standalone router.
-// No preset or profile file is written at startup or by model-setting saves.
+// Routing settings own their domain; startup and model saves never write presets.
 export async function installRouter(ctx) {
-  // Recover the handle leaked by the pre-0.6 unload path, only when no live
-  // router service owns it. Never close a domain owned by another active router.
-  const orphan = ctx.storageDomain.get?.(domainSpec.name);
-  if (orphan && !ctx.get?.('subagentRouter')) await orphan.close();
+  // Release an unowned handle before mounting; an active service retains ownership.
+  const existing = ctx.storageDomain.get?.(domainSpec.name);
+  if (existing && !ctx.get?.('agentControlCenterRouter')) await existing.close();
   const domain = await ctx.storageDomain.open(domainSpec);
-  const service = new SubagentRouter(ctx, domain);
-  ctx.provide('subagentRouter', service);
+  const service = new AgentControlCenterRouter(ctx, domain);
+  ctx.provide('agentControlCenterRouter', service);
   ctx.effect(() => async () => {
     service.close();
     await service.saves;
     await domain.close();
   });
   ctx.connection.fetch.register({
-    path: '/api/subagent-router', methods: ['POST'], requestBody: 'buffered',
+    path: '/api/agent-control-center/routing', methods: ['POST'], requestBody: 'buffered',
     async fetch(request) {
       let body;
       try { body = await request.json(); } catch { return new Response('Invalid JSON', { status: 400 }); }
@@ -36,7 +34,7 @@ export async function installRouter(ctx) {
         else await service.save(payload.args);
         result = { ok: true, value: { settings: await service.snapshot(), ...await service.catalog() } };
       } catch (error) {
-        result = { ok: false, error: { code: error.code ?? 'SUBAGENT_ROUTER_ERROR', message: error.message ?? String(error) } };
+        result = { ok: false, error: { code: error.code ?? 'AGENT_CONTROL_CENTER_ROUTER_ERROR', message: error.message ?? String(error) } };
       }
       return Response.json({ type: 'server-response', rpcId, result }, { headers: { 'cache-control': 'no-store' } });
     },

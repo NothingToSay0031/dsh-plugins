@@ -87,7 +87,8 @@ export function foldProvenance(state, event) {
 export const provenanceProjection = {
   key: PROVENANCE, stateVersion: 1, stateSchema: provenanceStateSchema,
   init: () => ({ currentRequest:null, replies:{} }), apply:foldProvenance,
-  wire: { viewSchema:z.record(z.string(), replyMetaSchema), view:state=>{
+  // Per-reply history belongs to an opened conversation, never the all-Session list.
+  wire: { summary:false, viewSchema:z.record(z.string(), replyMetaSchema), view:state=>{
     let view = REPLY_VIEW.get(state);
     if (view === undefined) {
       view = { ...state.replies };

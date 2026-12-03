@@ -74,7 +74,7 @@ function textOf(node) {
 function locale() {
   return {
     register(ns, dicts) {
-      assert.equal(ns, 'compactionTargets');
+      assert.equal(ns, 'agentControlCenter');
       assert.equal(typeof dicts.zh.tab, 'string');
       assert.equal(typeof dicts.en.tab, 'string');
       assert.match(dicts.zh.prunerNote, /tool-result-pruner/);
@@ -84,7 +84,7 @@ function locale() {
       return () => {};
     },
     bind(ns) {
-      assert.equal(ns, 'compactionTargets');
+      assert.equal(ns, 'agentControlCenter');
       return key => (key === 'tab' ? '压缩点' : key);
     },
   };
@@ -190,8 +190,11 @@ function server(calls, saveResponse = { ok: true, compaction: { changed: true, m
     const body = options.body && JSON.parse(options.body);
     calls.push({ pathname, options, body });
     let value;
-    if (pathname === '/api/compaction-targets') value = COMPACTION;
-    else if (pathname === '/api/subagent-router') value = { type: 'server-response', rpcId: body.rpcId, result: { ok: true, value: SNAPSHOT } };
+    if (pathname === '/api/agent-control-center/compaction') value = COMPACTION;
+    else if (pathname === '/api/agent-control-center/routing') {
+      assert.equal(body.method, 'agent-control-center/routing');
+      value = { type: 'server-response', rpcId: body.rpcId, result: { ok: true, value: SNAPSHOT } };
+    }
     else value = saveResponse;
     return { ok: value.ok !== false, status: value.ok === false ? 409 : 200, json: async () => value };
   };
@@ -199,6 +202,11 @@ function server(calls, saveResponse = { ok: true, compaction: { changed: true, m
 
 test('one page renders both editors and only one save without tabs', async () => {
   const a = await app(server([]));
+  const { loaded } = await loadClient();
+  assert.equal(loaded.id, '@local/dsh-agent-control-center');
+  const registrations = [];
+  loaded.factory(fakeRequire(fakeReact())).apply(fakeContext(registrations, {}));
+  assert.equal(registrations.find(entry => entry.options.name === 'main').options.key, 'agent-control-center');
   assert.equal(byFunction(a.root.tree, 'CompactionPage').length, 1);
   assert.equal(byFunction(a.root.tree, 'RouterPage').length, 1);
   assert.equal(nodes(a.root.tree, item => item.props.role === 'tablist' || item.props.role === 'tabpanel').length, 0);
@@ -221,7 +229,7 @@ test('unchanged valid routing still permits migration: one combined POST with fu
   assert.deepEqual(saves[0].body.routing, { revision: 2, default: FAST, tiers: [TIER] });
   assert.deepEqual(saves[0].body.compaction, { models: [{ ...FAST, enabled: true, compactAtTokens: 60000 }], presets: ['standard'], dropUndeclared: false, retainTokens: 30000, headroomTokens: 8192, summarizerMaxTokens: 20000 });
   assert.match(text(a.root.tree), /全部设置已保存/);
-  assert.equal(calls.some(call => call.pathname === '/api/subagent-router' && call.body.payload.method === 'save'), false);
+  assert.equal(calls.some(call => call.pathname === '/api/agent-control-center/routing' && call.body.payload.method === 'save'), false);
 });
 
 test('candidate efforts use named catalog entries, protect default checkbox and restrict default selector', async () => {
@@ -296,7 +304,7 @@ test('routing dirty reload asks confirmation and does not silently replace draft
 test('legacy v1 snapshots migrate effort catalog and preserve route-only default', async () => {
   const handler = server([]);
   const a = await app(async (url, options) => {
-    if (new URL(url).pathname !== '/api/subagent-router') return handler(url, options);
+    if (new URL(url).pathname !== '/api/agent-control-center/routing') return handler(url, options);
     const body = JSON.parse(options.body);
     return { ok: true, json: async () => ({ type: 'server-response', rpcId: body.rpcId, result: { ok: true, value: { ...SNAPSHOT, settings: { version: 1, revision: 1, default: { ...FAST, reasoningEffort: 'low' }, tiers: [FAST, FAST] } } } }) };
   });
@@ -314,7 +322,7 @@ test('new candidates select max regardless of catalog ordering; unknown efforts 
     const handler = server([]);
     const model = { ...DEEP, name: 'Deep', providerName: 'Demo', available: true, efforts };
     const a = await app(async (url, options) => {
-      if (new URL(url).pathname !== '/api/subagent-router') return handler(url, options);
+      if (new URL(url).pathname !== '/api/agent-control-center/routing') return handler(url, options);
       const body = JSON.parse(options.body);
       return { ok: true, json: async () => ({ type: 'server-response', rpcId: body.rpcId, result: { ok: true, value: { ...SNAPSHOT, models: [MODELS[0], model] } } }) };
     });

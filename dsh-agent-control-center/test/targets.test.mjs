@@ -90,7 +90,7 @@ const PRESET_SOURCES = [
 ];
 
 async function setup() {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'compaction-targets-'));
+  const root = await mkdtemp(path.join(os.tmpdir(), 'agent-control-center-'));
   const profile = path.join(root, 'profiles', 'desktop');
   const home = path.join(root, 'home');
   await mkdir(profile, { recursive: true });
@@ -543,7 +543,7 @@ test('a genuinely changed id-less insert row is still rejected and rolled back',
         },
       },
     }),
-    error => error.code === 'compaction-targets/outside-structure-changed'
+    error => error.code === 'agent-control-center/outside-structure-changed'
       && /已回滚原文件/.test(error.message),
   );
   assert.equal(await readFile(fixture.patchPath, 'utf8'), before);
@@ -565,7 +565,7 @@ test('a dropped id-less insert row is rejected and rolled back', async () => {
         },
       },
     }),
-    error => error.code === 'compaction-targets/outside-structure-changed',
+    error => error.code === 'agent-control-center/outside-structure-changed',
   );
   assert.equal(await readFile(fixture.patchPath, 'utf8'), before);
 });
@@ -670,7 +670,7 @@ test('a rewrite that drops the plugin name is refused', () => {
   const dropped = HOST_RENDERED.replace("      name: '@deepseek-ai/dsh-compaction-basic'\n", '');
   assert.throws(
     () => __test.assertOnlyManagedFieldsChanged(HOST_RENDERED, dropped, 'ptc'),
-    error => error.code === 'compaction-targets/preset-fields-changed',
+    error => error.code === 'agent-control-center/preset-fields-changed',
   );
 });
 
@@ -681,7 +681,7 @@ test('a rewrite that changes another plugin field is refused', () => {
   );
   assert.throws(
     () => __test.assertOnlyManagedFieldsChanged(HOST_RENDERED, changed, 'ptc'),
-    error => error.code === 'compaction-targets/preset-fields-changed',
+    error => error.code === 'agent-control-center/preset-fields-changed',
   );
 });
 
@@ -820,7 +820,7 @@ test('an undeclared customisation blocks the rewrite and leaves the file alone',
   });
   await assert.rejects(
     applyTargets(body, { env: fixture.env, presets: STANDARD_SOURCES }),
-    error => error.code === 'compaction-targets/preset-drift'
+    error => error.code === 'agent-control-center/preset-drift'
       && /modelSelectionSettings/.test(error.message),
   );
   assert.equal(await readFile(fixture.patchPath, 'utf8'), before);
@@ -828,7 +828,7 @@ test('an undeclared customisation blocks the rewrite and leaves the file alone',
 
 test('a declared customisation survives the rewrite', async () => {
   const fixture = await setup();
-  const declared = `- id: compaction-targets
+  const declared = `- id: agent-control-center
   config:
     presetOverrides:
       standard:
@@ -1322,7 +1322,7 @@ test('compaction snapshot keeps model efforts but has no old subagent route sett
   assert.equal(Object.hasOwn(result, 'routeNotes'), false);
 });
 
-const ROUTER_MODULE = '@local/dsh-compaction-targets/tool';
+const ROUTER_MODULE = '@local/dsh-agent-control-center/tool';
 const walkRouting = rows => rows.flatMap(row => [row, ...(row.group === true ? walkRouting(row.config) : [])]);
 
 test('removed subagentRoutes API rejects before any write, including null and empty values', async () => {
@@ -1331,12 +1331,12 @@ test('removed subagentRoutes API rejects before any write, including null and em
   const before = await readFile(fixture.patchPath, 'utf8');
   for (const value of [{ standard: { provider: 'demo', model: 'model-b' } }, {}, null]) {
     await assert.rejects(applyTargets({ ...bodyFor(snapshot), subagentRoutes: value }, { env: fixture.env, presets: ROUTE_SOURCES }),
-      error => error.code === 'compaction-targets/legacy-route-api');
+      error => error.code === 'agent-control-center/legacy-route-api');
   }
   assert.equal(await readFile(fixture.patchPath, 'utf8'), before);
 });
 
-for (const previousModule of ['@deepseek-ai/dsh-tool-subagent', '@local/dsh-subagent-router/tool']) {
+for (const previousModule of ['@deepseek-ai/dsh-tool-subagent']) {
   test(`ordinary unchanged compaction save migrates ${previousModule} in existing preset`, async () => {
     const profile = ROUTE_PROFILE.replaceAll('@deepseek-ai/dsh-tool-subagent\'', previousModule + "'");
     const fixture = await routeFixture(profile);
@@ -1370,7 +1370,7 @@ test('saved preset without an upstream declaration migrates on an otherwise unch
   const result = await applyTargets({ ...bodyFor(snapshot), presets: ['standard'] }, { env: fixture.env, presets: sources });
   assert.equal(result.changed, true);
   const after = await readFile(fixture.patchPath, 'utf8');
-  assert.equal((after.match(/name: '@local\/dsh-compaction-targets\/tool'/g) ?? []).length, 2);
+  assert.equal((after.match(/name: '@local\/dsh-agent-control-center\/tool'/g) ?? []).length, 2);
 });
 
 test('a newly generated arbitrary preset routes delegation from the dynamic upstream declaration', async () => {
@@ -1399,7 +1399,7 @@ test('routing transform handles arbitrary nested preset rows without replacing c
   const source = [{ id: 'group', name: 'cordis:group', group: true, isolate: { workflowEngine: true }, config: [
     { id: 'renamed-spawn', name: '@deepseek-ai/dsh-tool-subagent', disabled: { __jsExpr: 'false' }, config: { provider: 'spawn', toolName: 'delegate', maxDepth: 2 } },
     { id: 'tool-subagent', name: '@vendor/custom-delegation', config: { provider: 'custom' } },
-    { id: 'fork', name: '@local/dsh-subagent-router/tool', config: { provider: 'fork', modelSelection: false } },
+    { id: 'fork', name: ROUTER_MODULE, config: { provider: 'fork', modelSelection: false } },
   ] }];
   const result = routePresetPlugins(source);
   assert.equal(result[0].config[0].name, ROUTER_MODULE);

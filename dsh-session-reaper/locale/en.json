@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Session reaper",
-    "description": "Keeps historical session payloads on disk and re-reads them on demand, and reclaims rebuildable session caches when memory is tight."
+    "description": "Runs automatically in the background to govern event residency and rebuildable caches, preserving full history without forced GC. No separate panel; see Host warnings and telemetry, and save parameters through the configuration editor."
   }
 }

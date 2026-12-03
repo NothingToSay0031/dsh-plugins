@@ -1,19 +1,22 @@
 {
-  "name": "@local/dsh-compaction-targets",
-  "version": "0.5.0",
+  "name": "@local/dsh-agent-control-center",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Unified per-model compaction points and live subagent candidate models, default route and reasoning efforts.",
+  "description": "Configure per-model compaction and subagent routing; filter inactive agents and finished jobs from model-facing lists.",
   "dependencies": { "zod": "^4.1.0" },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "check": "node --check index.js && node --check compaction-patch.js && node --check preset-routing.js && node --check router-contracts.js && node --check router-core.js && node --check router-host.js && node --check tool.js && node --check client.js"
+    "check": "node --check index.js && node --check compaction-patch.js && node --check preset-routing.js && node --check router-contracts.js && node --check router-core.js && node --check router-host.js && node --check tool.js && node --check list-policy.js && node --check client.js"
   },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
     "./tool": "./tool.js",
+    "./list-policy": "./list-policy.js",
+    "./list-policy/locale/*.json": "./list-policy/locale/*.json",
+    "./list-policy/icon": "./icon.svg",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
@@ -27,6 +30,8 @@
     "router-host.js",
     "combined-save.js",
     "tool.js",
+    "list-policy.js",
+    "list-policy/locale/*.json",
     "client.js",
     "cordis.patch.yml",
     "vendor/js-yaml.cjs",

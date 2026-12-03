@@ -1,1 +1,1 @@
-{"meta":{"title":"Model History","description":"Record the model and reasoning effort each request of a conversation actually used, one row per configuration change."}}
+{"meta":{"title":"Model History","description":"Shows the latest 200 model-request configuration changes in a conversation, with the model and reasoning effort each request used."}}

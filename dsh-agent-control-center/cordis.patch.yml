@@ -1,3 +1,8 @@
 - insert:
-    - id: compaction-targets
-      name: '@local/dsh-compaction-targets'
+    - id: agent-control-center
+      name: '@local/dsh-agent-control-center'
+    - id: subagent-list-policy
+      name: '@local/dsh-agent-control-center/list-policy'
+      config:
+        inactiveHours: 24
+        finishedJobHours: 6

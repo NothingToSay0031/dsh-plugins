@@ -52,6 +52,11 @@ function useRetired(cache, pool, handle, operation, byteLimit) {
       entries.delete(handle);
       entry.index.close(false);
     }
+    if (entry.uses === 0 && entries.get(handle) === entry) {
+      // Residual views can outlive this generation. Release OS/I/O resources after each idle
+      // lease, retaining the bounded frame/table to avoid re-decompressing every fork seed event.
+      entry.index.closeFd();
+    }
     trimRetired(cache);
   }
 }
@@ -77,6 +82,7 @@ function makeHandle(pool, file, options) {
   let handle;
   const proof = sourceProof(file);
   let checked = proof;
+  let lastReadAt = 0;
   const validateSource = () => {
     if (pool.isInvalid(handle)) throw new Error(`log index handle is stale: ${file}`);
     const now = fs.statSync(file);
@@ -93,7 +99,9 @@ function makeHandle(pool, file, options) {
       checked = { ...checked, size: now.size, mtimeMs: now.mtimeMs, ctimeMs: now.ctimeMs };
     }
   };
-  const hydrate = (seq) => measureSync('reaper.hydrate', () => pool.use(handle, (index) => {
+  const hydrate = (seq) => {
+    lastReadAt = Date.now();
+    return measureSync('reaper.hydrate', () => pool.use(handle, (index) => {
     if (measureSync('reaper.stat', () => index.scanState()) === 'rewound') {
       pool.invalidate(handle);
       throw new Error(`log was rewritten; stale lazy view: ${file}`);
@@ -104,11 +112,16 @@ function makeHandle(pool, file, options) {
     // The shared guard (vocabulary refusal + adoption + deep freeze) lives on the handle so the
     // open-time wrapper and the post-open tick hydrate through the SAME function and share an owner.
     return options.validate ? measureSync('reaper.validate', () => options.validate(event)) : event;
-  }));
+    }));
+  };
+  // Cached hits also count as reads; no observer callback or session reference enters the handle.
+  Object.defineProperty(hydrate, 'touch', { value: () => { lastReadAt = Date.now(); } });
+  Object.defineProperty(hydrate, 'lastReadAt', { get: () => lastReadAt });
   // A cached payload must validate its source too, before bypassing hydrate().
   Object.defineProperty(hydrate, 'validateSource', { value: validateSource });
   Object.defineProperty(hydrate, 'cacheAllowed', { get: () => !pool.stats().coldOnly });
-  handle = Object.freeze({ file, proof, options: Object.freeze({ ...options }), hydrate });
+  handle = Object.freeze({ file, proof, options: Object.freeze({ ...options }), hydrate,
+    get lastReadAt() { return lastReadAt; } });
   return handle;
 }
 
@@ -147,7 +160,15 @@ export function createLogIndexPool({ maxEntries, maxBytes, retiredCache = create
       // over the byte budget; evicting it there only forces the next read to re-adopt the whole
       // table, turning a sequential pass into O(reads × adoption) — the open-time fold of a large
       // log then starves the Host loop for minutes. Keep it warm until LRU order supersedes it.
-      if (!coldOnly && handle === mru && entries.size <= maxEntries) continue;
+      if (!coldOnly && handle === mru && entries.size <= maxEntries) {
+        if (entry.index.releaseBuffers) {
+          const before = entry.index.retainedBytes();
+          entry.index.releaseBuffers();
+          retained -= before - entry.index.retainedBytes();
+        }
+        // A table that itself exceeds the budget remains the one explicit active-reader exception.
+        continue;
+      }
       retained -= entry.index.retainedBytes();
       remove(handle, entry);
     }
@@ -201,12 +222,18 @@ export function createLogIndexPool({ maxEntries, maxBytes, retiredCache = create
         if (entry.uses === 0) remove(handle, entry, false);
       }
     },
+    /** Shed transient scan/decode buffers first, then idle LRU tables. Leases remain pinned. */
+    trimIdle() {
+      for (const entry of entries.values()) if (entry.uses === 0) entry.index.releaseBuffers?.();
+      trim();
+    },
     /** After unload, residual views share one bounded idle reader; active leases remain pinned. */
     close() { coldOnly = true; trim(); },
     stats() {
       let frames = 0;
       for (const entry of entries.values()) frames += entry.index.frameCount;
-      return { entries: entries.size, frames, bytes: bytes(), limit: maxEntries, byteLimit: maxBytes, hits, misses, evictions, coldOnly };
+      return { entries: entries.size, frames, bytes: bytes(), limit: maxEntries, byteLimit: maxBytes, hits, misses, evictions, coldOnly,
+        oversizedActiveReader: entries.size === 1 && bytes() > maxBytes };
     },
   };
   return pool;

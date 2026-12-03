@@ -1,0 +1,428 @@
+/** Post-open residency governance. Disk logs are never mutated and every index lease is synchronous. */
+import fs from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { createLedger, updateLedger, refreshResidency, tailWindow, planGlobalBudget, coldResidency } from './budget.mjs';
+import { createSliceRunner } from './scheduler.mjs';
+import { createLogIndexPool, createRetiredIndexCache } from './index-pool.mjs';
+import { clearHydration, createTelemetryWriter, hydrationStats, makeEventGuard, setHydrationLimit, substituteLog, surfaceFloor } from './lazy.mjs';
+import { resolveLegacySession, residencyFor } from './residency.mjs';
+import { installLazyOpen } from './lazy-open.mjs';
+import { installForkCompat } from './fork-compat.mjs';
+
+const KEY = Symbol.for('dsh-session-reaper.governor.v1');
+const original = service => service?.[Symbol.for('cordis.original')] ?? service;
+const mb = bytes => Math.round(bytes / 104857.6) / 10;
+const own = (object, key) => Object.getOwnPropertyDescriptor(object, key)?.value;
+
+/** Synchronous read-only file lookup once per Session lifecycle, not every scan pass. */
+function logFileFor(id, override) {
+  if (override) return fs.existsSync(override) ? override : null;
+  if (!id || id.includes('/') || id.includes('\\') || id === '.' || id === '..') return null;
+  const root = join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'sessions');
+  try {
+    for (const group of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!group.isDirectory()) continue;
+      const file = join(root, group.name, id, 'session.v4.jsonl.zstd');
+      if (fs.existsSync(file)) return file;
+    }
+  } catch { /* no persisted file means no reclamation */ }
+  return null;
+}
+
+function vocabulary() {
+  const guard = { known: null, adopt: null, resolved: false };
+  try {
+    const require = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'));
+    const module = require('@deepseek-ai/dsh-session');
+    guard.known = module.KNOWN_SESSION_EVENT_TYPES;
+    guard.adopt = module.adoptSessionEvent;
+    guard.resolved = !!guard.known && typeof guard.adopt === 'function';
+  } catch { /* unchanged eager open remains available */ }
+  return guard;
+}
+
+export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacySession(),
+  now = Date.now, usage = process.memoryUsage, locateLog = logFileFor, runnerOptions = {} } = {}) {
+  const sessions = original(ctx.sessions);
+  const previous = sessions[KEY];
+  previous?.stop?.();
+  // Also silence the pre-governor scheduler during upgrades, without invalidating any old getter.
+  if (globalThis.__dshSessionReaper) globalThis.__dshSessionReaper.active = -1;
+  const token = {};
+  let stopped = false, ticks = 0, skippedTicks = 0, budgetActive = false;
+  let agents;
+  try { agents = original(ctx.get('agents')); } catch {}
+  const records = new Map();
+  const handles = new WeakMap();
+  const hot = new Map();
+  const getAgent = id => {
+    try { agents ??= original(ctx.get('agents')); return agents?.get(id); }
+    catch { return undefined; }
+  };
+  const getLive = id => { try { return sessions.get(id); } catch { return undefined; } };
+  const current = () => !stopped && sessions[KEY]?.token === token;
+  const root = process.env.DSH_HOME || join(homedir(), '.dsh');
+  const logFile = cfg.logFile || join(root, 'logs', 'session-reaper.jsonl');
+  const indexDir = cfg.indexCacheDir || join(root, 'cache', 'session-reaper-index');
+  const writer = createTelemetryWriter(logFile);
+  const boot = randomUUID().slice(0, 8);
+  const record = row => { void writer({ boot, version, ...row }); };
+  let lastWarning = 0;
+  function warn(message) {
+    if (lastWarning && now() - lastWarning < 300000) return;
+    lastWarning = now();
+    try { ctx.logger.warn(`session-reaper: ${message}`); } catch {}
+  }
+  const retiredKey = Symbol.for('dsh-session-reaper.retired-reader.v2');
+  const retired = sessions[retiredKey] ??= createRetiredIndexCache();
+  const pool = createLogIndexPool({ maxEntries: cfg.indexCacheSize, maxBytes: cfg.indexCacheMB * 1048576, retiredCache: retired });
+  const guard = vocabulary();
+  const uninstallForkCompat = installForkCompat(sessions, { Session });
+  // Existing fake/foreign stores in offline tests do not implement fork. A live store that does
+  // must pass the compatibility seam before introducing any more lazy seed-incompatible events.
+  const forkReady = typeof sessions.fork !== 'function' || typeof uninstallForkCompat === 'function';
+  setHydrationLimit(cfg.hydrationCacheSize, cfg.hydrationCacheMB * 1048576);
+  let uninstallLazyOpen = null;
+  const handlesByFile = new Map();
+  function handleForFile(file, id) {
+    let handle = handlesByFile.get(file);
+    if (!handle || pool.isInvalid(handle)) {
+      handle = pool.createHandle(file, { cacheFile: join(indexDir, `${id}.idx`), validate: makeEventGuard(guard, file), chunkBytes: 256 * 1024 });
+      handlesByFile.set(file, handle);
+      // Idle handles own no payloads or tables; bound even failed-open metadata lookups.
+      while (handlesByFile.size > 256) handlesByFile.delete(handlesByFile.keys().next().value);
+    }
+    return handle;
+  }
+  function handleFor(session) {
+    let handle = handles.get(session);
+    if (handle && !pool.isInvalid(handle)) return handle;
+    const file = locateLog(String(session.id), cfg.lazyLogFile);
+    if (!file) return null;
+    handle = handleForFile(file, String(session.id));
+    handles.set(session, handle);
+    return handle;
+  }
+  function seen(session, opened = true) {
+    const id = String(session.id);
+    let entry = records.get(id);
+    if (!entry || entry.ref.deref() !== session) {
+      entry = createLedger(session, now(), opened);
+      records.set(id, entry);
+    }
+    return entry;
+  }
+  function activity(session) {
+    if (!session || !Array.isArray(own(session, 'log'))) return;
+    const entry = seen(session);
+    entry.lastActivity = now();
+    entry.revision++;
+  }
+  const listeners = [];
+  function on(name, listener) {
+    const disposer = ctx.on(name, (...args) => {
+      if (!current()) return;
+      try { return listener(...args); } catch (error) { record({ event: 'observer-error', hook: name, error: String(error?.message ?? error) }); }
+    });
+    listeners.push(disposer);
+  }
+  const initial = sessions.list();
+  for (const session of initial) if (Array.isArray(own(session, 'log'))) seen(session, false);
+  on('session/created', session => { if (Array.isArray(own(session, 'log'))) seen(session); });
+  on('session/disposed', session => {
+    const id = String(session.id);
+    if (records.get(id)?.ref.deref() === session) records.delete(id);
+    hot.delete(id);
+    // Handles already held by lazy events stay readable; the lookup cache need not retain them.
+    const handle = handles.get(session);
+    if (handle && handlesByFile.get(handle.file) === handle) handlesByFile.delete(handle.file);
+  });
+  on('session/event', (session) => activity(session));
+  on('agent/status', ({ agent }) => {
+    const session = getLive(String(agent.id));
+    if (session) activity(session);
+  });
+
+  function protection(entry, session) {
+    const time = now();
+    const handle = handles.get(session);
+    const oldOwner = entry.logRef.deref()?.[0]?.__owner;
+    const readAt = Math.max(handle?.lastReadAt ?? 0, oldOwner?.lastReadAt ?? 0, hot.get(entry.id) ?? 0);
+    if (readAt > entry.lastActivity) entry.lastActivity = readAt;
+    const agent = getAgent(entry.id);
+    let running = false, phaseKnown = true;
+    if (agent) {
+      // Idle status also covers maintenance in this installed loop. Do not seize that phase.
+      const phase = own(agent, 'phase');
+      running = agent.status !== 'idle' || (phase !== undefined && phase?.kind !== 'idle');
+      phaseKnown = agent.status === 'idle' || agent.status === 'running';
+    }
+    const protectedUntil = Math.max(entry.openedAt, readAt) + cfg.hotWindowMs;
+    return { running, protected: running || !phaseKnown || protectedUntil > time,
+      cold: !running && time - entry.lastActivity >= cfg.coldAfterMs, readAt, protectedUntil };
+  }
+
+  function valid(entry, session, log) {
+    return current() && !!session && Array.isArray(log) && entry.ref.deref() === session
+      && getLive(entry.id) === session && own(session, 'log') === log;
+  }
+
+  function* reapOne(entry, row, cold, cycle) {
+    const session = entry.ref.deref();
+    if (!session) return { ...row, mode: 'gone' };
+    const log = own(session, 'log');
+    if (entry.logRef.deref() !== log || log.length !== row.events || entry.revision !== row.revision) {
+      return { ...row, mode: 'changed' };
+    }
+    const cap = residencyFor(session, Session);
+    if (!cap || !forkReady) return { ...row, mode: 'residency-api-required', forkCompatible: forkReady };
+    const state = protection(entry, session);
+    if (state.protected) return { ...row, mode: state.running ? 'active' : 'hot' };
+    cold = cold && state.cold;
+    const keepFrom = cold ? row.coldFrom : row.warmFrom;
+    if (cfg.dryRun) return { ...row, keepFrom, mode: 'dry-run' };
+    if (keepFrom <= 0 || (entry.decidedThrough >= keepFrom
+      && !(cold && cfg.dropDerived && cap.cacheInfo?.()?.derivedMessages > 0))) {
+      return { ...row, keepFrom, mode: 'resident' };
+    }
+    const handle = handleFor(session);
+    if (!handle) return { ...row, keepFrom, mode: 'lazy-unavailable' };
+    if (!pool.has(handle)) {
+      if (!fs.existsSync(handle.options.cacheFile)) {
+        if (cycle.coldScans >= cfg.indexBuildsPerTick) return { ...row, keepFrom, mode: 'index-deferred' };
+        cycle.coldScans++;
+      }
+    }
+    const beforeResident = entry.residentBytes;
+    const counters = { touched: 0, pending: 0, failures: 0, scanned: 0, droppedDerived: 0 };
+    let cursor = Math.min(entry.decidedThrough, keepFrom), retry = keepFrom;
+    let indexComplete = false, scanBlocked = false;
+    const revision = entry.revision;
+    const seq = log.length;
+    // One index.advance per yielded operation, no lease crosses a yield or an await.
+    for (let scans = 0; scans < cfg.indexSlicesPerSession; scans++) {
+      if (runner.workMs() >= cfg.maxCycleWorkMs) return { ...row, ...counters, mode: 'work-deferred' };
+      if (!valid(entry, session, log) || entry.revision !== revision || protection(entry, session).protected) return { ...row, ...counters, mode: 'changed' };
+      const status = pool.use(handle, index => {
+        if (index.scanState() === 'rewound') { pool.invalidate(handle); return 'rewound'; }
+        if (index.scanState() === 'advance') {
+          const result = index.advance(Math.min(cfg.indexBudgetMs, cfg.sliceBudgetMs));
+          scanBlocked = result.blocked;
+        }
+        indexComplete = index.complete;
+        return indexComplete || scanBlocked ? 'ready' : 'indexing';
+      });
+      yield;
+      if (status === 'rewound') { entry.decidedThrough = 0; handles.delete(session); return { ...row, mode: 'index-rewound' }; }
+      if (status === 'ready') break;
+    }
+    if (!indexComplete && !scanBlocked) {
+      entry.lastReapAt = now();
+      pool.use(handle, index => index.saveCache());
+      return { ...row, ...counters, keepFrom, mode: 'indexing' };
+    }
+    while (cursor < keepFrom) {
+      if (runner.workMs() >= cfg.maxCycleWorkMs) break;
+      if (!valid(entry, session, log) || log.length !== seq || entry.revision !== revision || protection(entry, session).protected) {
+        entry.decidedThrough = Math.min(retry, cursor);
+        return { ...row, ...counters, keepFrom, mode: 'changed' };
+      }
+      const end = Math.min(cursor + cfg.eventsPerSlice, keepFrom);
+      pool.use(handle, index => {
+        const output = substituteLog(log, index, { from: cursor, keepFrom: end,
+          types: cfg.types, hydrate: handle.hydrate, replaceEvent: cap.replace });
+        retry = Math.min(retry, output.decidedThrough);
+        counters.touched += output.substituted;
+        counters.pending += output.pending;
+        counters.failures += output.failures;
+        counters.scanned += output.scanned;
+      });
+      // Drop only after a complete synchronous batch. No async reader can interleave this commit.
+      if (cold && cfg.dropDerived && cap.cacheInfo?.()?.derivedMessages > 0
+        && cap.dropDerived?.(log, seq)) counters.droppedDerived++;
+      if (counters.touched > 0) entry.residencyRevision = (entry.residencyRevision ?? 0) + 1;
+      cycle.scannedBytes += entry.prefix[end] - entry.prefix[cursor];
+      cursor = end;
+      entry.decidedThrough = Math.min(retry, cursor);
+      yield;
+      if (cycle.scannedBytes >= cfg.maxReapMBPerCycle * 1048576) break;
+    }
+    // A reader can refill a derived cache without appending. Re-drop it when this cold pass sees it.
+    if (cold && cfg.dropDerived && valid(entry, session, log) && !protection(entry, session).protected
+      && cap.cacheInfo?.()?.derivedMessages > 0 && cap.dropDerived?.(log, seq)) counters.droppedDerived++;
+    if (valid(entry, session, log)) yield* refreshResidency(entry, session, cap,
+      () => valid(entry, session, log) && entry.revision === revision && log.length === seq);
+    pool.use(handle, index => index.saveCache());
+    entry.lastReapAt = now();
+    return { ...row, keepFrom, ...counters, mode: 'lazy', coldBudget: cold,
+      estimatedReductionMB: mb(Math.max(0, beforeResident - entry.residentBytes)),
+      floorTrimmed: row.floor !== null && keepFrom > row.floor,
+      residentMB: mb(entry.residentBytes), pinnedMB: mb(entry.pinnedBytes), cacheKnown: entry.cacheStateKnown };
+  }
+
+  function* cycle() {
+    const started = now(), before = usage();
+    const pressure = before.heapUsed >= cfg.pressureMB * 1048576;
+    const rows = [], live = sessions.list(), liveIds = new Set(live.map(session => String(session.id)));
+    // Rotate measurement start so a large backlog cannot starve later sessions under the work cap.
+    const offset = live.length ? (ticks - 1) % live.length : 0;
+    const ordered = [...live.slice(offset), ...live.slice(0, offset)];
+    for (const id of records.keys()) if (!liveIds.has(id)) { records.delete(id); hot.delete(id); }
+    for (const session of ordered) {
+      if (!current()) return;
+      if (runner.workMs() >= cfg.maxCycleWorkMs) break;
+      const log = own(session, 'log');
+      if (!Array.isArray(log)) { rows.push({ id: String(session.id), mode: 'residency-api-required', residentBytes: 0 }); continue; }
+      const entry = seen(session, false);
+      if (entry.logRef.deref() !== log) { entry.openedAt = now(); entry.lastActivity = now(); entry.revision++; }
+      const revision = entry.revision, length = log.length;
+      const check = () => valid(entry, session, log) && entry.revision === revision && log.length === length
+        && runner.workMs() < cfg.maxCycleWorkMs;
+      if (!(yield* updateLedger(entry, session, check))) continue;
+      const cap = residencyFor(session, Session);
+      const state = protection(entry, session);
+      let floor = null;
+      try {
+        const nodes = session.surface.nodes;
+        const head = nodes.length > 1 ? own(log[nodes[0]], 'type') : null;
+        floor = surfaceFloor(nodes, head === 'system/message');
+      } catch { /* removed projection: fixed tail is still usable */ }
+      if (!(yield* refreshResidency(entry, session, cap, check))) continue;
+      const tailFrom = Math.max(0, entry.measuredTo - cfg.keepLastEvents);
+      const capped = floor === null ? tailFrom : Math.max(floor, entry.measuredTo - cfg.floorMaxEvents, 0);
+      const warmStart = Math.min(tailFrom, capped);
+      const warm = tailWindow(entry, entry.measuredTo - warmStart, cfg.keepLastMB * 1048576);
+      const cold = tailWindow(entry, cfg.coldKeepLastEvents, cfg.coldKeepLastMB * 1048576);
+      const coldBytes = entry.residentBytes;
+      if (!check()) continue;
+      rows.push({ id: entry.id, events: log.length, revision, residentBytes: entry.residentBytes,
+        residentMB: mb(entry.residentBytes), pinnedMB: mb(entry.pinnedBytes), unknownEvents: entry.unknownEvents,
+        cacheKnown: entry.cacheStateKnown, coldCacheKnown: entry.coldCacheKnown,
+        cacheDroppable: typeof cap?.dropDerived === 'function',
+        warmFrom: warm.from, coldFrom: cold.from,
+        coldBytes,
+        warmMB: mb(warm.bytes), coldMB: mb(cold.bytes), lastActivity: entry.lastActivity,
+        floor, floorClamped: floor !== null && capped > floor,
+        floorTrimmed: floor !== null && warm.from > floor,
+        ...state, mode: state.running ? 'active' : state.protected ? 'hot' : 'resident' });
+      yield;
+    }
+    const budgetBytes = cfg.globalResidentMB * 1048576;
+    const targetBytes = budgetBytes * cfg.globalTargetRatio;
+    const measuredBytes = [...records.values()].reduce((sum, row) => sum + row.residentBytes, 0);
+    if (budgetBytes <= 0) budgetActive = false;
+    else if (measuredBytes > budgetBytes) budgetActive = true;
+    else if (rows.length === live.length && measuredBytes <= targetBytes) budgetActive = false;
+    if (pressure || budgetActive) {
+      for (const row of rows) {
+        if (!row.cold || row.protected) continue;
+        const entry = records.get(row.id), session = entry.ref.deref(), log = entry.logRef.deref();
+        row.coldBytes = yield* coldResidency(entry, row.coldFrom, cfg.types, cfg.dropDerived,
+          () => runner.workMs() < cfg.maxCycleWorkMs && valid(entry, session, log)
+            && entry.revision === row.revision && log.length === row.events);
+      }
+    }
+    const plan = planGlobalBudget(rows, budgetBytes, cfg.globalTargetRatio, pressure, budgetActive);
+    const selected = [...rows].sort((a, b) => Number(plan.selected.has(b.id)) - Number(plan.selected.has(a.id))
+      || (records.get(a.id)?.lastReapAt ?? 0) - (records.get(b.id)?.lastReapAt ?? 0)
+      || a.lastActivity - b.lastActivity || b.residentBytes - a.residentBytes);
+    const perSession = [], state = { coldScans: 0, scannedBytes: 0, sessions: 0 };
+    for (const row of selected) {
+      if (!current()) return;
+      const entry = records.get(row.id);
+      if (!entry || row.protected || !Number.isInteger(row.warmFrom)) { perSession.push(row); continue; }
+      if (state.sessions >= cfg.maxReapSessionsPerCycle || state.scannedBytes >= cfg.maxReapMBPerCycle * 1048576
+        || runner.workMs() >= cfg.maxCycleWorkMs) {
+        perSession.push({ ...row, mode: 'cycle-deferred' }); continue;
+      }
+      try {
+        const output = yield* reapOne(entry, row, plan.selected.has(row.id), state);
+        perSession.push(output);
+        if (output.touched > 0 || output.droppedDerived > 0) state.sessions++;
+      }
+      catch (error) { perSession.push({ ...row, mode: 'error', error: String(error?.message ?? error) }); }
+      yield;
+    }
+    if (pressure && !cfg.dryRun) { clearHydration(); pool.trimIdle?.(); }
+    const after = usage();
+    const total = [...records.values()].reduce((sum, row) => sum + row.residentBytes, 0);
+    const unknownEvents = [...records.values()].reduce((sum, row) => sum + row.unknownEvents, 0);
+    const unknownCaches = [...records.values()].filter(row => !row.cacheStateKnown).length;
+    const overBudget = cfg.globalResidentMB > 0 && total > budgetBytes;
+    const complete = unknownEvents === 0 && unknownCaches === 0 && rows.length === live.length
+      && rows.every(row => {
+        const entry = records.get(row.id), session = entry?.ref.deref();
+        return !!session && getLive(row.id) === session && entry.revision === row.revision
+          && own(session, 'log') === entry.logRef.deref() && session.log.length === row.events;
+      });
+    if (complete && budgetBytes > 0 && total <= targetBytes) budgetActive = false;
+    const unmet = !complete || overBudget;
+    return { tick: ticks, dryRun: cfg.dryRun, gc: false, heapMB: mb(after.heapUsed),
+      heapBeforeGC: mb(before.heapUsed), rssMB: mb(after.rss), externalMB: mb(after.external), arrayBuffersMB: mb(after.arrayBuffers),
+      sessions: live.length, perSession: perSession.map(({ residentBytes, coldBytes, readAt, ...row }) => row),
+      globalBudget: { estimateMB: mb(total), beforeMB: mb(plan.total), budgetMB: cfg.globalResidentMB,
+        targetMB: mb(plan.target), reclaiming: budgetActive, overBudget, complete, unmet, unknownEvents, unknownCaches,
+        status: !complete ? 'unknown' : overBudget ? 'unmet' : 'within-estimate',
+        scannedWorkMB: mb(state.scannedBytes), estimatedReductionMB: mb(Math.max(0, plan.total - total)),
+        plannedOverageMB: mb(plan.plannedOverage), selectedIds: [...plan.selected].slice(0, 32),
+        byReason: Object.fromEntries([...new Set(perSession.map(row => row.mode))].map(mode => [mode, perSession.filter(row => row.mode === mode).length])),
+        protectedSessions: rows.filter(row => row.protected).length,
+        deferredSessions: perSession.filter(row => row.mode === 'cycle-deferred' || row.mode === 'index-deferred').length,
+        excluded: ['external snapshots and request arrays', 'non-event core/plugin state', 'V8 allocation and serialization peaks'],
+        selected: plan.selected.size },
+      underPressure: pressure, hydration: hydrationStats(), indexPool: pool.stats(),
+      skippedTicks, elapsedMs: now() - started };
+  }
+  const runner = createSliceRunner({ budgetMs: cfg.sliceBudgetMs, maxSteps: 64, current,
+    onDone: (result, timing) => {
+      if (current() && result) {
+        record({ ...result, scheduler: timing, ms: Math.round(timing.workMs) });
+        if (result.globalBudget.unmet) warn(`event budget ${result.globalBudget.status}; estimate ${result.globalBudget.estimateMB} MiB / ${cfg.globalResidentMB} MiB; see byReason in ${logFile}`);
+        else if (timing.overruns) warn(`a synchronous operation exceeded the slice target (max ${timing.maxSliceMs.toFixed(1)} ms); see scheduler telemetry`);
+      }
+    },
+    onError: (error, timing) => record({ event: 'cycle-error', error: String(error?.message ?? error), scheduler: timing }),
+    ...runnerOptions });
+  let stopTimer;
+  function tick() {
+    if (!current()) return;
+    if (runner.running) { skippedTicks++; return; }
+    ticks++;
+    if (cfg.lazyOpen && !cfg.dryRun && !uninstallLazyOpen) {
+      try { uninstallLazyOpen = installLazyOpen({ ctx, cfg, pool, handleForFile, record, guard }); } catch {}
+    }
+    runner.start(cycle);
+  }
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    runner.close();
+    try { stopTimer?.(); } catch {}
+    for (const dispose of listeners) try { dispose?.(); } catch {}
+    try { uninstallLazyOpen?.(); } catch {}
+    // Residual lazy events outlive the plugin. Retire the context-free seed adapter without
+    // removing it; the next generation replaces it, just like the service-owned lazy reader.
+    try { uninstallForkCompat?.(); } catch {}
+    if (sessions[KEY]?.token === token) delete sessions[KEY];
+    pool.close();
+    clearHydration();
+    records.clear(); handlesByFile.clear(); hot.clear();
+  }
+  sessions[KEY] = { token, stop };
+  ctx.effect(() => () => { stop(); return writer.flush(); });
+  if (typeof ctx.interval === 'function') stopTimer = ctx.interval(() => { try { tick(); } catch (error) { record({ event: 'tick-error', error: String(error) }); } }, cfg.intervalMs);
+  else {
+    const timer = setInterval(() => { try { tick(); } catch (error) { record({ event: 'tick-error', error: String(error) }); } }, cfg.intervalMs);
+    timer.unref?.(); stopTimer = () => clearInterval(timer);
+  }
+  record({ event: 'loaded', name: 'local-session-reaper', config: cfg, compatibility: { legacyResolved: !!Session, forkCompatible: forkReady,
+    derivedCache: !!Session && !!residencyFor(Session.create('reaper-cache-capability'), Session)?.dropDerived }, logFile,
+    forcedGc: false, governor: true, liveProtection: !!agents,
+    ignoredConfigKeys: cfg.ignoredKeys ?? [] });
+  if (cfg.ignoredKeys?.length) warn(`legacy/unknown configuration keys are ignored: ${cfg.ignoredKeys.join(', ')}; see upgrade notes`);
+  tick();
+  return { stop, tick, runner, records, pool, flush: () => writer.flush() };
+}

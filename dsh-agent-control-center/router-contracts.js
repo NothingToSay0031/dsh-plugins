@@ -26,8 +26,8 @@ export const legacySettingsSchema = z.object({
   default: legacySelection.nullable(), tiers: z.array(legacySelection).max(100),
 }).strict();
 export const domainSpec = {
-  // Keep the storage domain version: v1 records are read-compatible, never rewritten on read.
-  name: 'local_subagent_router', version: 1, layout: 'per-record',
+  // Domain version 1 accepts both record schemas; reads never rewrite stored settings.
+  name: 'local_agent_control_center', version: 1, layout: 'per-record',
   global: { schema: z.union([settingsSchema, legacySettingsSchema]), initial: { version: 2, revision: 0, default: null, tiers: [] } },
   tables: {},
 };
@@ -46,7 +46,7 @@ export const discoverySchema = z.object({ provider: text.optional(), model: text
   .refine(value => value.model === undefined || value.provider !== undefined, 'model requires provider');
 export const objectSchema = (properties, required = []) => ({ type: 'object', additionalProperties: false, properties, ...(required.length ? { required } : {}) });
 
-export class RouterError extends Error {
-  constructor(code, message) { super(message); this.name = 'SubagentRouterError'; this.code = code; }
+export class AgentControlCenterRouterError extends Error {
+  constructor(code, message) { super(message); this.name = 'AgentControlCenterRouterError'; this.code = code; }
 }
-export function fail(code, message) { throw new RouterError(code, message); }
+export function fail(code, message) { throw new AgentControlCenterRouterError(code, message); }

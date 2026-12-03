@@ -1,6 +1,6 @@
 import { saveSchema, routeKey, fail } from './router-contracts.js';
 
-export class SubagentRouter {
+export class AgentControlCenterRouter {
   constructor(ctx, domain) {
     this.ctx = ctx;
     this.domain = domain;

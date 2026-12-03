@@ -22,7 +22,7 @@ const PATCH_BASENAME = 'cordis.patch.yml';
 const BACKUP_SUFFIX = '.bak';
 // The profile row of this plugin. It carries the customisations the profile
 // owner keeps on top of the upstream declaration of a preset.
-const PLUGIN_ROW_ID = 'compaction-targets';
+const PLUGIN_ROW_ID = 'agent-control-center';
 const KNOWN_CONFIG_KEYS = new Set([
   'thresholdRatio',
   'headroomTokens',
@@ -35,7 +35,7 @@ export class TargetError extends Error {
   constructor(message, details = {}) {
     super(message);
     this.name = 'TargetError';
-    this.code = details.code || 'compaction-targets/invalid';
+    this.code = details.code || 'agent-control-center/invalid';
     this.details = details;
   }
 }
@@ -72,7 +72,7 @@ function parseDocuments(text, options = {}) {
   if (normalizeText(text).trim() === '') {
     if (options.allowEmpty) return [];
     fail('cordis.patch.yml 的顶层必须是至少包含一个条目的 YAML 数组', {
-      code: 'compaction-targets/patch-shape',
+      code: 'agent-control-center/patch-shape',
     });
   }
   let docs;
@@ -80,13 +80,13 @@ function parseDocuments(text, options = {}) {
     docs = yaml.load(normalizeText(text), { schema: SCHEMA });
   } catch (error) {
     fail(`cordis.patch.yml 解析失败：${error instanceof Error ? error.message : String(error)}`, {
-      code: 'compaction-targets/patch-parse',
+      code: 'agent-control-center/patch-parse',
     });
   }
   if (!Array.isArray(docs) || docs.length === 0) {
     if (options.allowEmpty) return [];
     fail('cordis.patch.yml 的顶层必须是至少包含一个条目的 YAML 数组', {
-      code: 'compaction-targets/patch-shape',
+      code: 'agent-control-center/patch-shape',
     });
   }
   return docs;
@@ -450,19 +450,19 @@ function writeToolRoute(text, edit, newline) {
   const item = findListItemRange(lines, DELEGATION_TOOL_ID);
   if (!item) {
     fail(`生成的预设行里没有 ${DELEGATION_TOOL_ID}，无法写入子代理默认路由`, {
-      code: 'compaction-targets/no-delegation-tool',
+      code: 'agent-control-center/no-delegation-tool',
     });
   }
   const configIndent = item.itemIndent + 2;
   const config = findKeyBlockRange(lines, item.itemIdx + 1, item.end, 'config', configIndent);
   if (!config) {
     fail(`${DELEGATION_TOOL_ID} 行没有 config 块，无法写入子代理默认路由`, {
-      code: 'compaction-targets/no-delegation-config',
+      code: 'agent-control-center/no-delegation-config',
     });
   }
   if (lines[config.start].replace(/\r$/, '').trim() !== 'config:') {
     fail(`${DELEGATION_TOOL_ID} 行的 config 是行内写法，无法安全写入子代理默认路由`, {
-      code: 'compaction-targets/inline-config',
+      code: 'agent-control-center/inline-config',
     });
   }
   const keyIndent = configIndent + 2;
@@ -544,11 +544,11 @@ function parseEntryList(text, label) {
     docs = yaml.load(normalizeText(text), { schema: SCHEMA });
   } catch (error) {
     fail(`${label} 解析失败：${error instanceof Error ? error.message : String(error)}`, {
-      code: 'compaction-targets/preset-parse',
+      code: 'agent-control-center/preset-parse',
     });
   }
   if (!Array.isArray(docs)) {
-    fail(`${label} 必须是插件行数组`, { code: 'compaction-targets/preset-parse' });
+    fail(`${label} 必须是插件行数组`, { code: 'agent-control-center/preset-parse' });
   }
   return docs;
 }
@@ -630,14 +630,14 @@ function presetOverrides(docs, presetId) {
   if (all === undefined) return [];
   if (!isRecord(all)) {
     fail(`${PLUGIN_ROW_ID} 的 config.presetOverrides 必须是对象`, {
-      code: 'compaction-targets/preset-overrides',
+      code: 'agent-control-center/preset-overrides',
     });
   }
   const list = all[presetId];
   if (list === undefined) return [];
   if (!Array.isArray(list)) {
     fail(`${PLUGIN_ROW_ID} 的 config.presetOverrides.${presetId} 必须是数组`, {
-      code: 'compaction-targets/preset-overrides',
+      code: 'agent-control-center/preset-overrides',
       preset: presetId,
     });
   }
@@ -650,7 +650,7 @@ function applyPresetOverrides(plugins, overrides, presetId) {
   for (const [index, override] of overrides.entries()) {
     if (!isRecord(override)) {
       fail(`预设 ${presetId} 的覆盖项 ${index} 不是对象`, {
-        code: 'compaction-targets/preset-overrides',
+        code: 'agent-control-center/preset-overrides',
         preset: presetId,
         index,
       });
@@ -658,7 +658,7 @@ function applyPresetOverrides(plugins, overrides, presetId) {
     const id = typeof override.id === 'string' ? override.id.trim() : '';
     if (!id) {
       fail(`预设 ${presetId} 的覆盖项 ${index} 缺少 id`, {
-        code: 'compaction-targets/preset-overrides',
+        code: 'agent-control-center/preset-overrides',
         preset: presetId,
         index,
       });
@@ -678,7 +678,7 @@ function applyPresetOverrides(plugins, overrides, presetId) {
     if (override.config !== undefined) {
       if (!isRecord(override.config)) {
         fail(`预设 ${presetId} 的覆盖项 ${id} 的 config 必须是对象`, {
-          code: 'compaction-targets/preset-overrides',
+          code: 'agent-control-center/preset-overrides',
           preset: presetId,
           index,
         });
@@ -909,7 +909,7 @@ function assertOnlyManagedFieldsChanged(sourceText, modifiedText, presetId) {
   }
   if (JSON.stringify(canonical(before)) !== JSON.stringify(canonical(after))) {
     fail(`预设 ${presetId} 的覆盖改动了 compaction-basic 与 tool-result-pruner 之外的插件字段，拒绝写入`, {
-      code: 'compaction-targets/preset-fields-changed',
+      code: 'agent-control-center/preset-fields-changed',
       preset: presetId,
     });
   }
@@ -923,7 +923,7 @@ function buildPresetRow(source, config, newline, options = {}) {
   const baseline = options.baseline;
   if (typeof baseline !== 'string' || !baseline.trim()) {
     fail(`缺少预设 ${source?.id || ''} 的上游声明，无法生成覆盖`, {
-      code: 'compaction-targets/preset-source',
+      code: 'agent-control-center/preset-source',
     });
   }
   const plugins = modifyPresetContent(baseline, config, newline, options);
@@ -994,7 +994,7 @@ function verifyPresetConfigs(docs, selected, normalized, snapshot) {
     const { basic, pruner } = presetConfig(docs, presetId);
     if (pruner && pruner.disabled !== true) {
       fail(`preset-${presetId}: tool-result-pruner 未关闭`, {
-        code: 'compaction-targets/pruner-enabled',
+        code: 'agent-control-center/pruner-enabled',
         preset: presetId,
       });
     }
@@ -1003,7 +1003,7 @@ function verifyPresetConfigs(docs, selected, normalized, snapshot) {
       const key = policyKey(policy.provider, policy.model);
       if (!modelByKey.has(key)) {
         fail(`preset-${presetId}: 已移除模型 ${key} 的陈旧 policy 未清理`, {
-          code: 'compaction-targets/stale-policy',
+          code: 'agent-control-center/stale-policy',
           preset: presetId,
           policy: key,
         });
@@ -1015,14 +1015,14 @@ function verifyPresetConfigs(docs, selected, normalized, snapshot) {
       const model = modelByKey.get(policyKey(row.provider, row.model));
       const policy = policyByKey.get(policyKey(row.provider, row.model));
       if (!policy) fail(`preset-${presetId}: ${row.provider}/${row.model} 缺少 policy`, {
-        code: 'compaction-targets/readback-mismatch',
+        code: 'agent-control-center/readback-mismatch',
         preset: presetId,
       });
       const pressure = model.window - model.actualReserve - normalized.headroomTokens;
       const actual = effectivePoint(policy.thresholdRatio, model.window, pressure);
       if (actual !== row.compactAtTokens) {
         fail(`preset-${presetId}: ${row.provider}/${row.model} 实际落点 ${actual}，目标 ${row.compactAtTokens}`, {
-          code: 'compaction-targets/readback-mismatch',
+          code: 'agent-control-center/readback-mismatch',
           preset: presetId,
           target: row.compactAtTokens,
           actual,
@@ -1030,7 +1030,7 @@ function verifyPresetConfigs(docs, selected, normalized, snapshot) {
       }
       if (normalized.summarizerUnlimited && policy.maxTokens !== model.actualReserve) {
         fail(`preset-${presetId}: ${row.provider}/${row.model} 的压缩输出上限回读为 ${policy.maxTokens}，应为模型自身 ${model.actualReserve}`, {
-          code: 'compaction-targets/readback-mismatch',
+          code: 'agent-control-center/readback-mismatch',
           preset: presetId,
           actual: policy.maxTokens,
           expected: model.actualReserve,
@@ -1041,7 +1041,7 @@ function verifyPresetConfigs(docs, selected, normalized, snapshot) {
       || basic.headroomTokens !== normalized.headroomTokens
       || basic.maxTokens !== normalized.summarizerMaxTokens) {
       fail(`preset-${presetId}: 全局值回读不一致`, {
-        code: 'compaction-targets/readback-mismatch',
+        code: 'agent-control-center/readback-mismatch',
         preset: presetId,
       });
     }
@@ -1087,14 +1087,14 @@ function assertNonselectedRowsUnchanged(originalDocs, candidateDocs, selected, b
     const candidates = candidateIndex.get(key) || [];
     if (candidates.length !== originals.length) {
       fail(`patch 中非目标预设 ${rowLabel(key)} 消失了`, {
-        code: 'compaction-targets/outside-structure-changed',
+        code: 'agent-control-center/outside-structure-changed',
         key,
       });
     }
     for (const [index, original] of originals.entries()) {
       if (JSON.stringify(canonical(candidates[index])) !== JSON.stringify(canonical(original))) {
         fail(`patch 中非目标预设 ${rowLabel(key)} 发生了变化`, {
-          code: 'compaction-targets/outside-structure-changed',
+          code: 'agent-control-center/outside-structure-changed',
           key,
         });
       }
@@ -1103,7 +1103,7 @@ function assertNonselectedRowsUnchanged(originalDocs, candidateDocs, selected, b
   for (const key of candidateIndex.keys()) {
     if (originalIndex.has(key)) continue;
     fail(`patch 中出现了新的非目标条目 ${rowLabel(key)}`, {
-      code: 'compaction-targets/outside-structure-changed',
+      code: 'agent-control-center/outside-structure-changed',
       key,
     });
   }
@@ -1152,7 +1152,7 @@ function assertNonselectedRowsUnchanged(originalDocs, candidateDocs, selected, b
       if (JSON.stringify(canonical(before)) !== JSON.stringify(canonical(after))
         || JSON.stringify(meta(baseline)) !== JSON.stringify(meta(candidate.config))) {
         fail(`preset ${id} 与上游声明不一致，拒绝写入`, {
-          code: 'compaction-targets/outside-structure-changed',
+          code: 'agent-control-center/outside-structure-changed',
         });
       }
       continue;
@@ -1161,7 +1161,7 @@ function assertNonselectedRowsUnchanged(originalDocs, candidateDocs, selected, b
     const after = routePresetPlugins([candidate])[0];
     if (JSON.stringify(canonical(strip(before))) !== JSON.stringify(canonical(strip(after)))) {
       fail(`preset ${id} 的 compaction 之外内容发生了变化`, {
-        code: 'compaction-targets/outside-structure-changed',
+        code: 'agent-control-center/outside-structure-changed',
       });
     }
   }
@@ -1515,14 +1515,14 @@ function assertOnlyBlockChanged(originalText, candidateText, originalDocs, candi
   const after = outsideText(candidateText, afterRange);
   if (before !== after) {
     fail('候选 patch 在 compaction-basic 配置块之外发生了文本变化，拒绝写入', {
-      code: 'compaction-targets/outside-block-changed',
+      code: 'agent-control-center/outside-block-changed',
     });
   }
   const beforeStructure = JSON.stringify(canonical(stripCompactionConfig(originalDocs)));
   const afterStructure = JSON.stringify(canonical(stripCompactionConfig(candidateDocs)));
   if (beforeStructure !== afterStructure) {
     fail('候选 patch 在 compaction-basic 配置块之外的顶层结构发生变化，拒绝写入', {
-      code: 'compaction-targets/outside-structure-changed',
+      code: 'agent-control-center/outside-structure-changed',
     });
   }
 }
@@ -1530,7 +1530,7 @@ function assertOnlyBlockChanged(originalText, candidateText, originalDocs, candi
 function verifySnapshot(snapshot, normalized, label) {
   if (snapshot.global.summarizerUnlimited !== normalized.summarizerUnlimited) {
     fail(`${label}: 压缩输出上限的"不单独限制"模式回读为 ${snapshot.global.summarizerUnlimited}，期望 ${normalized.summarizerUnlimited}`, {
-      code: 'compaction-targets/readback-mismatch',
+      code: 'agent-control-center/readback-mismatch',
       expected: normalized.summarizerUnlimited,
       actual: snapshot.global.summarizerUnlimited,
     });
@@ -1539,7 +1539,7 @@ function verifySnapshot(snapshot, normalized, label) {
     || snapshot.global.headroomTokens !== normalized.headroomTokens
     || snapshot.global.summarizerMaxTokens !== normalized.summarizerMaxTokens) {
     fail(`${label}: 全局配置回读不一致`, {
-      code: 'compaction-targets/readback-mismatch',
+      code: 'agent-control-center/readback-mismatch',
       expected: {
         retainTokens: normalized.retainTokens,
         headroomTokens: normalized.headroomTokens,
@@ -1552,16 +1552,16 @@ function verifySnapshot(snapshot, normalized, label) {
   for (const row of normalized.rows) {
     const key = policyKey(row.provider, row.model);
     const actual = byKey.get(key);
-    if (!actual) fail(`${label}: ${key} 回读时消失`, { code: 'compaction-targets/readback-mismatch', key });
+    if (!actual) fail(`${label}: ${key} 回读时消失`, { code: 'agent-control-center/readback-mismatch', key });
     if (actual.enabled !== row.enabled) {
       fail(`${label}: ${key} 的 policy 状态回读为 ${actual.enabled}，期望 ${row.enabled}`, {
-        code: 'compaction-targets/readback-mismatch',
+        code: 'agent-control-center/readback-mismatch',
         key,
       });
     }
     if (actual.compactAtTokens !== row.compactAtTokens) {
       fail(`${label}: ${key} 实际落点 ${actual.compactAtTokens}，目标 ${row.compactAtTokens}`, {
-        code: 'compaction-targets/readback-mismatch',
+        code: 'agent-control-center/readback-mismatch',
         key,
         target: row.compactAtTokens,
         actual: actual.compactAtTokens,
@@ -1569,7 +1569,7 @@ function verifySnapshot(snapshot, normalized, label) {
     }
     if (actual.actualReserve !== row.actualReserve) {
       fail(`${label}: ${key} 实际 maxTokens 回读为 ${actual.actualReserve}，期望 ${row.actualReserve}`, {
-        code: 'compaction-targets/readback-mismatch',
+        code: 'agent-control-center/readback-mismatch',
         key,
       });
     }
@@ -1605,14 +1605,14 @@ async function readPatch(patchPath, options = {}) {
     // error there.
     if (options.optional && error?.code === 'ENOENT') return '';
     fail(`读取 profile patch 失败：${patchPath}：${error instanceof Error ? error.message : String(error)}`, {
-      code: 'compaction-targets/patch-read',
+      code: 'agent-control-center/patch-read',
       patchPath,
     });
   }
 }
 
 async function writeAtomic(target, text) {
-  const temp = `${target}.tmp-compaction-targets-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const temp = `${target}.tmp-agent-control-center-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   try {
     await writeFile(temp, text, 'utf8');
     await rename(temp, target);
@@ -1702,7 +1702,7 @@ function pathsFromOptions(options = {}) {
   const profilePatchPath = options.patchPath || envPatchPath;
   if (!profilePatchPath) {
     fail('无法定位 profile patch：DSH_PROFILE_DIR 未设置，且 Host 没有提供 configEditor.documentPath', {
-      code: 'compaction-targets/profile',
+      code: 'agent-control-center/profile',
     });
   }
   const resolvedProfilePath = path.resolve(profilePatchPath);
@@ -1738,7 +1738,7 @@ export async function getSnapshot(options = {}) {
 export async function applyTargets(body, options = {}) {
   if (isRecord(body) && Object.hasOwn(body, 'subagentRoutes')) {
     fail('subagentRoutes 已移除；请在新的子代理设置中保存实时模型路由。', {
-      code: 'compaction-targets/legacy-route-api',
+      code: 'agent-control-center/legacy-route-api',
     });
   }
   const paths = pathsFromOptions(options);
@@ -1763,7 +1763,7 @@ export async function applyTargets(body, options = {}) {
     const current = effectivePresetPlugins(profileText, originalText, presetId);
     if (!baseline && !current) {
       fail(`缺少 Agent 预设 ${presetId} 的上游声明与 profile 覆盖，无法生成覆盖`, {
-        code: 'compaction-targets/preset-source',
+        code: 'agent-control-center/preset-source',
         preset: presetId,
       });
     }
@@ -1774,7 +1774,7 @@ export async function applyTargets(body, options = {}) {
         .join('、');
       fail(
         `预设 ${presetId} 的 profile 覆盖与上游声明不一致：${detail}。请把这些定制写进 ${PLUGIN_ROW_ID} 的 config.presetOverrides.${presetId}，或声明丢弃它们。`,
-        { code: 'compaction-targets/preset-drift', preset: presetId, drift },
+        { code: 'agent-control-center/preset-drift', preset: presetId, drift },
       );
     }
     plans.push({ presetId, source, baseline, current, drift });
@@ -1839,7 +1839,7 @@ export async function applyTargets(body, options = {}) {
       // only the two managed fields change.
       if (!row) {
         fail(`缺少 Agent 预设 ${presetId} 的上游声明与 profile 覆盖，无法生成覆盖`, {
-          code: 'compaction-targets/preset-source',
+          code: 'agent-control-center/preset-source',
           preset: presetId,
         });
       }
@@ -1931,7 +1931,7 @@ export async function applyTargets(body, options = {}) {
         ? `${message}；回滚失败：${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}；请用 ${backupPath} 手工恢复`
         : `${message}；已回滚原文件；备份：${backupPath}`,
       {
-        code: error instanceof TargetError ? error.code : 'compaction-targets/save-failed',
+        code: error instanceof TargetError ? error.code : 'agent-control-center/save-failed',
         rollback: rollbackError ? 'failed' : 'restored',
         backupPath,
       },
