@@ -156,6 +156,7 @@ test('cache APIs stay absent when only the legacy replace seam is verified', () 
   assert.equal(adapter.cacheInfo, undefined);
   assert.equal(adapter.projectedAt, undefined);
   assert.equal(adapter.dropDerived, undefined);
+  assert.equal(adapter.archiveBoundary, undefined, 'replacement alone cannot authorize active archival');
 });
 
 test('derived cache adapter reports counts and drops only the rebuilable cache', installed, () => {
@@ -190,6 +191,33 @@ test('derived cache adapter reports counts and drops only the rebuilable cache',
   assert.equal(adapter.cacheInfo().derivedMessages, 0);
   assert.equal(session.deriveMessages().length, derived.length);
   assert.equal(Session.prototype[RESIDENCY], undefined);
+});
+
+test('active archive boundary fails closed on unknown caches and pending content changes', installed, () => {
+  const session = Session.create('active-boundary-test');
+  const message = id => ({ id, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: id }] });
+  for (let index = 0; index < 4; index++) session.append('user/message', message(`old-${index}`), { surfaceOp: 'append' });
+  session.append('user/message', message('summary'), {
+    surfaceOp: { op: 'replace', startSeq: 0, endSeq: 3 }, sourceEventSeqs: [0, 1, 2, 3],
+  });
+  session.deriveMessages();
+  const cap = residencyFor(session, Session), log = session.log;
+  assert.equal(cap.archiveBoundary(log, 1).from, 4);
+  const derived = session.derivedGeneration;
+  session.derivedGeneration++;
+  assert.equal(cap.archiveBoundary(log, 1), null);
+  session.derivedGeneration = derived;
+  const nodes = session.surfaceManager._state.nodes;
+  session.surfaceManager._state.nodes = [];
+  assert.equal(cap.archiveBoundary(log, 1), null);
+  session.surfaceManager._state.nodes = nodes;
+  session.append('user/message', message('replacement'), {
+    surfaceOp: { op: 'replace', startSeq: 4, endSeq: 4 }, sourceEventSeqs: [4],
+  });
+  assert.equal(cap.archiveBoundary(log, 1), null, 'pending replacement is not mistaken for append');
+  session.deriveMessages();
+  assert.equal(cap.archiveBoundary(log, 1).from, 5);
+  assert.equal(cap.archiveBoundary([], 1), null);
 });
 
 test('real legacy replacement invalidates only the owned snapshot and preserves append behavior', installed, () => {

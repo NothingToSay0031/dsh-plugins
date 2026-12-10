@@ -620,6 +620,190 @@ test('real SessionStore forks stay identical before and after lazy replacement',
   }
 });
 
+function compactedSession(state, id, history = 2200, tail = 16) {
+  const session = state.ctx.sessions.prepare ? state.ctx.sessions.create(id) : Session.create(id);
+  session.append('system/message', {
+    turn: 0, step: 0,
+    message: { id: `${id}-system`, role: 'system', source: { kind: 'system-prompt' },
+      content: [{ type: 'text', text: 'preserved system prompt' }] },
+  }, { surfaceOp: 'append' });
+  const message = index => ({ id: `${id}-m${index}`, role: 'user', source: { kind: 'user' },
+    content: [{ type: 'text', text: `history:${index}:` + 'x'.repeat(1024) }] });
+  for (let index = 1; index <= history; index++) session.append('user/message', message(index), { surfaceOp: 'append' });
+  session.append('user/message', message('summary'), {
+    surfaceOp: { op: 'replace', startSeq: 1, endSeq: history },
+    sourceEventSeqs: Array.from({ length: history }, (_, index) => index + 1),
+  });
+  for (let index = 0; index < tail; index++) session.append('user/message', message(`tail-${index}`), { surfaceOp: 'append' });
+  session.deriveMessages();
+  state.sessions.set(id, session);
+  state.agents.set(id, { status: 'running', phase: { kind: 'running' } });
+  const file = path.join(state.dir, `${id}.zstd`);
+  fs.writeFileSync(file, zstdLog(session.snapshotEvents(), id));
+  state.files.set(id, file);
+  return session;
+}
+
+const largeUsage = () => ({ heapUsed: 512 * MB, rss: 600 * MB, external: 0, arrayBuffers: 0 });
+
+test('running compacted history obeys the default 2000-event tail without touching the active surface', installed, async () => {
+  const { state, store } = storeContext(tempDir('active-history'));
+  const source = compactedSession(state, 'active-history');
+  const snapshot = source.snapshotEvents();
+  const values = JSON.parse(JSON.stringify(snapshot));
+  const messages = source.deriveMessages();
+  const history = source.toolHistory();
+  const nodes = [...source.surface.nodes];
+  const derived = dataOf(source, 'derived').value;
+  const generation = source.surface.contentGeneration;
+  const forkBefore = store.fork(source).deriveMessages();
+  const cfg = config(state.dir, { keepLastEvents: DEFAULTS.keepLastEvents, keepLastMB: 1,
+    floorMaxEvents: 4, types: '*', eventsPerSlice: 128, globalResidentMB: 0 });
+  const cut = Math.min(source.seq - 2000, nodes[1]);
+  const { handle, manual } = await start(state, cfg, () => 20_000_000, largeUsage);
+  try {
+    manual.run();
+    assert.equal(lazyCount(source), cut - 1, 'running must reclaim old durable history, preserving the system head');
+    for (const seq of nodes) assert.strictEqual(source.eventAt(seq), snapshot[seq]);
+    for (let seq = cut; seq < source.seq; seq++) assert.strictEqual(source.eventAt(seq), snapshot[seq]);
+    assert.strictEqual(dataOf(source, 'derived').value, derived, 'active derived cache is never dropped');
+    assert.equal(source.surface.contentGeneration, generation);
+    assert.deepEqual(source.deriveMessages(), messages);
+    assert.deepEqual(source.toolHistory(), history);
+    assert.deepEqual(snapshot, values, 'old reader retains its immutable original events');
+    assert.deepEqual(JSON.parse(JSON.stringify(source.snapshotEvents())), values);
+    assert.deepEqual(store.fork(source).deriveMessages(), forkBefore);
+    const cycle = lastCycle(await readRows(handle, cfg));
+    assert.equal(modeOf(cycle, source.id), 'active-archive');
+    assert.equal(cycle.perSession.find(row => row.id === source.id).droppedDerived, 0);
+    handle.stop();
+    assert.deepEqual(store.fork(source).deriveMessages(), forkBefore);
+  } finally { handle.stop(); await handle.flush(); }
+});
+
+test('running archival keeps making progress while new events append across measurement and replacement yields', installed, async () => {
+  const state = world({ count: 0, dir: tempDir('active-appends') });
+  const source = compactedSession(state, 'active-appends', 600, 8);
+  const values = JSON.parse(JSON.stringify(source.snapshotEvents()));
+  const cfg = config(state.dir, { keepLastEvents: 4, eventsPerSlice: 8, globalResidentMB: 0 });
+  const { handle, manual } = await start(state, cfg, () => 21_000_000, largeUsage);
+  try {
+    let appended = 0, previousLazy = 0;
+    while (manual.step()) {
+      const count = lazyCount(source);
+      if ((handle.records.get(source.id)?.measuredTo > 0 && appended === 0)
+        || (count > previousLazy && appended < 40)) {
+        const event = source.append('user/message', {
+          id: `live-${appended}`, role: 'user', source: { kind: 'user' },
+          content: [{ type: 'text', text: 'new undurable active input' }],
+        }, { surfaceOp: 'append' });
+        state.ctx.emit('session/event', source, event);
+        appended++;
+      }
+      previousLazy = count;
+    }
+    assert.equal(appended, 40);
+    assert.equal(lazyCount(source), 600, 'append-only traffic must not starve old-prefix reclamation');
+    assert.deepEqual(JSON.parse(JSON.stringify(source.snapshotEvents(0, values.length))), values);
+    assert.equal(source.deriveMessages().at(-1).id, 'live-39');
+    assert.ok(logOf(source).slice(values.length).every(event => !event.__lazy));
+    const cycle = lastCycle(await readRows(handle, cfg));
+    assert.equal(modeOf(cycle, source.id), 'active-archive');
+    assert.equal(cycle.globalBudget.complete, false, 'new tail is not claimed as fully measured');
+  } finally { handle.stop(); await handle.flush(); }
+});
+
+test('running archival never uses the idle byte or floor clamp to cross the current surface', installed, async () => {
+  const state = world({ count: 0, dir: tempDir('active-wide-surface') });
+  const source = compactedSession(state, 'active-wide-surface', 16, 1500);
+  const nodes = [...source.surface.nodes], before = source.snapshotEvents();
+  const cfg = config(state.dir, { keepLastEvents: 4, keepLastMB: 1, coldKeepLastMB: 0,
+    floorMaxEvents: 4, types: '*', eventsPerSlice: 128 });
+  const { handle, manual } = await start(state, cfg, () => 22_000_000, largeUsage);
+  try {
+    manual.run();
+    assert.equal(lazyCount(source), 16);
+    for (const seq of nodes) assert.strictEqual(source.eventAt(seq), before[seq]);
+    const row = lastCycle(await readRows(handle, cfg)).perSession[0];
+    assert.equal(row.activeFrom, 17);
+    assert.ok(row.warmFrom > row.activeFrom, 'the idle window would cross the surface in this fixture');
+    assert.equal(row.floorTrimmed, false, 'actual active cut respects the surface');
+  } finally { handle.stop(); await handle.flush(); }
+});
+
+test('active archival stops at yield when phase, surface safety, lifecycle or log identity changes', installed, async () => {
+  for (const change of ['maintenance', 'unknown-phase', 'surface', 'replacement', 'log', 'truncate', 'dispose', 'stop']) {
+    const state = world({ count: 0, dir: tempDir(`active-${change}`) });
+    const source = compactedSession(state, 'active', 40, 4);
+    const cfg = config(state.dir, { keepLastEvents: 4, types: '*', eventsPerSlice: 1 });
+    const { handle, manual } = await start(state, cfg, () => 23_000_000, largeUsage);
+    try {
+      while (manual.queue.length && lazyCount(source) === 0) manual.step();
+      const count = lazyCount(source);
+      assert.ok(count > 0);
+      if (change === 'maintenance') state.agents.set(source.id, { status: 'idle', phase: { kind: 'maintenance' } });
+      if (change === 'unknown-phase') state.agents.set(source.id, { status: 'running', phase: { kind: 'foreign' } });
+      if (change === 'surface') dataOf(dataOf(source, 'surfaceManager').value, '_state').value.nodes.push(10);
+      if (change === 'replacement') {
+        source.append('user/message', { id: 'new-summary', role: 'user', source: { kind: 'user' }, content: [] },
+          { surfaceOp: { op: 'replace', startSeq: 41, endSeq: 44 }, sourceEventSeqs: [41, 42, 43, 44] });
+        state.ctx.emit('session/event', source);
+      }
+      if (change === 'log') source.log = [...source.log];
+      if (change === 'truncate') source.log.length--;
+      if (change === 'dispose') { state.sessions.delete(source.id); state.ctx.emit('session/disposed', source); }
+      if (change === 'stop') handle.stop();
+      manual.run();
+      assert.equal(lazyCount(source), count, `${change} must stop the next replacement batch`);
+    } finally { handle.stop(); await handle.flush(); }
+  }
+});
+
+test('running archival retains undurable prefix events and retries them after persistence catches up', installed, async () => {
+  const state = world({ count: 0, dir: tempDir('active-durable') });
+  const source = compactedSession(state, 'active-durable', 40, 4);
+  const events = source.snapshotEvents(), file = state.files.get(source.id);
+  fs.writeFileSync(file, zstdLog(events.slice(0, 11), source.id));
+  const cfg = config(state.dir, { keepLastEvents: 4, eventsPerSlice: 8 });
+  const { handle, manual } = await start(state, cfg, () => 24_000_000, largeUsage);
+  try {
+    manual.run();
+    assert.equal(lazyCount(source), 10);
+    assert.equal(handle.records.get(source.id).decidedThrough, 11);
+    assert.strictEqual(source.eventAt(11), events[11]);
+    const lines = events.slice(11).map(event => JSON.stringify(event)).join('\n') + '\n';
+    fs.appendFileSync(file, zlib.zstdCompressSync(Buffer.from(lines)));
+    handle.tick(); manual.run();
+    assert.equal(lazyCount(source), 40);
+    assert.equal(handle.records.get(source.id).decidedThrough, 41);
+    assert.deepEqual(JSON.parse(JSON.stringify(source.snapshotEvents())), events);
+  } finally { handle.stop(); await handle.flush(); }
+});
+
+test('quota-limited active archival resumes beyond completed batches across cycles', installed, async () => {
+  const state = world({ count: 0, dir: tempDir('active-quota') });
+  const source = compactedSession(state, 'active-quota', 1600, 4);
+  const cfg = config(state.dir, { keepLastEvents: 4, eventsPerSlice: 32, maxReapMBPerCycle: 1 });
+  const { handle, manual } = await start(state, cfg, () => 25_000_000, largeUsage);
+  try {
+    manual.run();
+    let previous = 0, previousCursor = 0, cycles = 0;
+    for (;;) {
+      const count = lazyCount(source), cursor = handle.records.get(source.id).decidedThrough;
+      assert.ok(count > previous && cursor > previousCursor, 'each cycle must advance past completed batches');
+      assert.ok(cursor > 32, 'completed batch ends are not retry failures');
+      const row = lastCycle(await readRows(handle, cfg));
+      assert.ok(row.globalBudget.scannedWorkMB <= 1.2, 'each cycle stays within its byte quota plus one batch');
+      previous = count; previousCursor = cursor; cycles++;
+      if (count === 1600) break;
+      assert.ok(cycles < 10);
+      handle.tick(); manual.run();
+    }
+    assert.ok(cycles >= 3, 'the test must cross several quota-limited cycles');
+    assert.equal(previous, 1600);
+  } finally { handle.stop(); await handle.flush(); }
+});
+
 test('stop tears down listeners/timer and a second governor supersedes the first', installed, async () => {
   const state = world({ count: 2 });
   const cfg = config(state.dir, { dryRun: true });

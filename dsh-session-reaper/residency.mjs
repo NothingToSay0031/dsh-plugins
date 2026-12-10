@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 export const RESIDENCY = Symbol.for('dsh.session.replace-event-residency');
 const VERIFIED = new WeakMap();
 const DERIVED = new WeakMap();
+const ACTIVE = new WeakMap();
 const data = (object, key) => {
   const descriptor = Object.getOwnPropertyDescriptor(object, key);
   return descriptor && Object.hasOwn(descriptor, 'value') ? descriptor : null;
@@ -181,6 +182,43 @@ function cacheInfoFrom(slots) {
   });
 }
 
+/**
+ * Active archival is stricter than idle trimming: every current surface node and the fixed tail
+ * stay resident. Read only the verified slots, including the one committed append that the core
+ * may not have folded yet. A pending replacement/projection or unknown cache fails closed.
+ */
+function archiveBoundaryFrom(slots, expectedLog, keepLastEvents) {
+  if (!slots || slots.log !== expectedLog || slots.baseSeq !== 0
+    || !Number.isSafeInteger(keepLastEvents) || keepLastEvents < 0) return null;
+  const info = cacheInfoFrom(slots);
+  if (!info.derivedExact || !info.projectedExact) return null;
+  const tail = slots.log.length - 1;
+  if (slots.lastProcessed !== tail) {
+    const pending = slots.pending;
+    const expected = pending && data(pending, 'expectedSeq')?.value;
+    const event = pending && data(pending, 'event')?.value;
+    const plan = pending && data(pending, 'plan')?.value;
+    const kind = plan && !types.isProxy(plan) ? data(plan, 'kind')?.value : null;
+    if (slots.lastProcessed !== tail - 1 || expected !== tail || event !== slots.log[tail]
+      || (plan !== undefined && kind !== 'append')) return null;
+  }
+  const nodes = slots.surfaceNodes;
+  if (nodes.length === 0) return null;
+  const headSeq = data(nodes, '0')?.value;
+  const head = Number.isSafeInteger(headSeq) && data(slots.log[headSeq] ?? {}, 'type')?.value === 'system/message'
+    ? headSeq : -1;
+  let floor = null;
+  for (let index = 0; index < nodes.length; index++) {
+    const seq = data(nodes, String(index))?.value;
+    if (!Number.isSafeInteger(seq) || seq < 0 || seq > tail) return null;
+    if (index === 0 && head !== -1) continue;
+    floor = floor === null ? seq : Math.min(floor, seq);
+  }
+  // A system-only surface has no useful historical boundary yet.
+  if (floor === null) return null;
+  return { from: Math.min(Math.max(0, slots.log.length - keepLastEvents), floor), floor, head };
+}
+
 /** O(1) projected-map membership; no message is read. Null means the cache seam no longer matches. */
 function projectedAtFrom(slots, seq) {
   return Number.isSafeInteger(seq) && seq >= 0 && Map.prototype.has.call(slots.projected, seq);
@@ -271,11 +309,59 @@ export function verifyDerivedCacheSession(Session) {
   return derivedCapability(Session) !== null;
 }
 
+/** Verify active-history preservation, pending append handling and snapshot semantics on a detached Session. */
+function verifyActiveArchive(Session, capability) {
+  if (ACTIVE.has(Session)) return ACTIVE.get(Session);
+  ACTIVE.set(Session, false);
+  try {
+    const session = Session.create('reaper-active-archive-probe', undefined, undefined, undefined, [PROBE_PROJECTION]);
+    const message = id => ({ id, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: id }] });
+    session.append('system/message', { turn: 0, step: 0,
+      message: { id: 'head', role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: 'head' }] },
+    }, { surfaceOp: 'append' });
+    session.append('user/message', message('old-one'), { surfaceOp: 'append' });
+    session.append('user/message', message('old-two'), { surfaceOp: 'append' });
+    session.append('user/message', message('summary'), {
+      surfaceOp: { op: 'replace', startSeq: 1, endSeq: 2 }, sourceEventSeqs: [1, 2],
+    });
+    session.append('user/message', message('tail'), { surfaceOp: 'append' });
+    const messages = session.deriveMessages(), history = structuredClone(session.toolHistory());
+    const snapshot = session.snapshotEvents(), slots = cacheSlotsFor(session, capability);
+    const boundary = archiveBoundaryFrom(slots, slots?.log, 1);
+    check(boundary?.from === 3 && boundary.head === 0 && boundary.floor === 3);
+    const before = structuredClone(snapshot[1]), view = {};
+    for (const key of Object.keys(snapshot[1])) Object.defineProperty(view, key, key === 'data'
+      ? { enumerable: true, get: () => before.data } : { enumerable: true, value: before[key] });
+    Object.freeze(view);
+    check(adapterFor(session, Session).replace(1, snapshot[1], view));
+    check(session.snapshotEvents() !== snapshot && session.eventAt(1) === view && snapshot[1] !== view);
+    check(isDeepStrictEqual(session.deriveMessages(), messages) && isDeepStrictEqual(session.toolHistory(), history));
+    check(cacheSlotsFor(session, capability)?.derived === slots.derived);
+    session.append('user/message', message('later'), { surfaceOp: 'append' });
+    const appended = cacheSlotsFor(session, capability);
+    check(archiveBoundaryFrom(appended, slots.log, 1)?.from === 3);
+    check(session.deriveMessages().at(-1)?.id === 'later');
+    session.append(PROBE_PROJECTION.type, { marker: 'active' });
+    check(archiveBoundaryFrom(cacheSlotsFor(session, capability), slots.log, 1) === null);
+    session.deriveMessages();
+    check(archiveBoundaryFrom(cacheSlotsFor(session, capability), slots.log, 1)?.from === 3);
+    check(isDeepStrictEqual(structuredClone(snapshot[1]), before));
+    ACTIVE.set(Session, true);
+    return true;
+  } catch { return false; }
+}
+
 /** Attach cache APIs only to an instance whose exact private slots match the verified class. */
 function attachDerivedCache(adapter, session, capability) {
   if (!capability || !cacheSlotsFor(session, capability)) return adapter;
+  const activeVerified = verifyActiveArchive(capability.SessionPrototype.constructor, capability);
   return {
     ...adapter,
+    ...(activeVerified ? {
+      archiveBoundary(expectedLog, keepLastEvents) {
+        return archiveBoundaryFrom(cacheSlotsFor(session, capability), expectedLog, keepLastEvents);
+      },
+    } : {}),
     /** O(1) read-only cache report; null when this instance no longer matches the verified seam. */
     cacheInfo() {
       const slots = cacheSlotsFor(session, capability);

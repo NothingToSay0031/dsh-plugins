@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Supply the conversation's routed reasoning effort to compaction summary calls that omit it.",
+  "description": "Give the conversation's routed reasoning effort to compaction summary calls that omit it, and summarize with the model the session currently selects.",
   "exports": { ".": "./index.js", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
   "files": ["index.js", "envelope.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "README.md"],
   "scripts": { "test": "node --test test/*.test.js" },

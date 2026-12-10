@@ -1157,7 +1157,7 @@ export function surfaceFloor(nodes, skipHead) {
  * on every tick leaked a generation of views per pass. The owner token makes the two cases
  * distinguishable — same owner, keep the view; different owner (a reload), rebind it once.
  */
-export function substituteLog(log, index, { keepFrom, types, from = 0, hydrate = index.hydrate, replaceEvent }) {
+export function substituteLog(log, index, { keepFrom, types, from = 0, hydrate = index.hydrate, replaceEvent, skipSeq = -1 }) {
   // `'*'` means every type. It is only safe together with a `keepFrom` that respects the newest
   // compaction boundary — see `compactionFloor` — because a type whose payload a fold reads again
   // turns every read into a disk read.
@@ -1176,6 +1176,7 @@ export function substituteLog(log, index, { keepFrom, types, from = 0, hydrate =
   let failures = 0;
   let decidedThrough = keepFrom;
   for (let i = start; i < keepFrom; i += 1) {
+    if (i === skipSeq) continue; // The verified active policy keeps the current system head resident.
     const event = log[i];
     if (!event || typeof event !== 'object') continue;
     // Skip an already-lazy view of this index BEFORE reading its type: on an open-time view `type`

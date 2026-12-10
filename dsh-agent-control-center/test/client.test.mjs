@@ -214,8 +214,8 @@ test('one page renders both editors and only one save without tabs', async () =>
   assert.match(text(a.root.tree), /保存全部设置/);
   assert.equal(byType(a.root.tree, 'button')[0].props.disabled, false);
   assert.equal(a.source.split('__ModuleLoader__.load(').length - 1, 1);
-  assert.match(text(a.compaction.tree), /tool-result-pruner/);
-  assert.match(text(a.compaction.tree), /disabled: true/);
+  assert.match(text(a.compaction.tree), /关闭勾选预设中已有的工具结果剪枝/);
+  assert.match(text(a.compaction.tree), /原生子代理工具迁移到代理调度台/);
   assert.equal(byType(a.compaction.tree, 'button').some(item => /保存/.test(text(item))), false);
   assert.equal(byType(a.router.tree, 'button').some(item => /保存/.test(text(item))), false);
 });
@@ -280,13 +280,16 @@ test('busy disables both editors and duplicate submissions', async () => {
 
 test('partial errors preserve drafts, surface partial data and never claim all success', async () => {
   const a = await app(server([], { ok: false, error: { code: 'REFRESH_FAILED', message: 'Catalog refresh failed' }, partial: { compactionSaved: true, routingSaved: true } }));
+  const effort = a.hooks.mount(byFunction(a.router.tree, 'EffortSelect')[0]);
+  byType(effort.tree, 'select')[0].props.onChange({ target: { value: 'high' } });
+  a.router.render();
   await byType(a.root.tree, 'button')[0].props.onClick(); a.render();
-  assert.match(text(a.root.tree), /草稿均已保留/);
+  assert.match(text(a.root.tree), /部分设置可能已保存/);
   assert.match(text(a.root.tree), /REFRESH_FAILED/);
   assert.match(text(a.root.tree), /routingSaved/);
   assert.doesNotMatch(text(a.root.tree), /全部设置已保存/);
   assert.equal(byType(a.root.tree, 'button')[0].props.disabled, true);
-  assert.equal(byFunction(a.router.tree, 'EffortSelect')[0].props.selection.reasoningEffort, 'max');
+  assert.equal(byFunction(a.router.tree, 'EffortSelect')[0].props.selection.reasoningEffort, 'high');
 });
 
 test('routing dirty reload asks confirmation and does not silently replace draft', async () => {

@@ -153,15 +153,17 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     const readAt = Math.max(handle?.lastReadAt ?? 0, oldOwner?.lastReadAt ?? 0, hot.get(entry.id) ?? 0);
     if (readAt > entry.lastActivity) entry.lastActivity = readAt;
     const agent = getAgent(entry.id);
-    let running = false, phaseKnown = true;
+    let running = false, phaseKnown = true, archiveRunning = false;
     if (agent) {
       // Idle status also covers maintenance in this installed loop. Do not seize that phase.
       const phase = own(agent, 'phase');
       running = agent.status !== 'idle' || (phase !== undefined && phase?.kind !== 'idle');
       phaseKnown = agent.status === 'idle' || agent.status === 'running';
+      archiveRunning = agent.status === 'running' && phase?.kind === 'running';
     }
     const protectedUntil = Math.max(entry.openedAt, readAt) + cfg.hotWindowMs;
-    return { running, protected: running || !phaseKnown || protectedUntil > time,
+    return { running, archiveRunning: archiveRunning && protectedUntil <= time,
+      protected: running || !phaseKnown || protectedUntil > time,
       cold: !running && time - entry.lastActivity >= cfg.coldAfterMs, readAt, protectedUntil };
   }
 
@@ -174,15 +176,17 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     const session = entry.ref.deref();
     if (!session) return { ...row, mode: 'gone' };
     const log = own(session, 'log');
-    if (entry.logRef.deref() !== log || log.length !== row.events || entry.revision !== row.revision) {
-      return { ...row, mode: 'changed' };
-    }
     const cap = residencyFor(session, Session);
     if (!cap || !forkReady) return { ...row, mode: 'residency-api-required', forkCompatible: forkReady };
     const state = protection(entry, session);
-    if (state.protected) return { ...row, mode: state.running ? 'active' : 'hot' };
-    cold = cold && state.cold;
-    const keepFrom = cold ? row.coldFrom : row.warmFrom;
+    const boundary = state.archiveRunning ? cap.archiveBoundary?.(log, cfg.keepLastEvents) : null;
+    const active = state.protected && Number.isInteger(row.activeFrom) && !!boundary;
+    if (entry.logRef.deref() !== log || (active
+      ? log.length < row.events || log[row.events - 1] !== row.archiveAnchor?.deref()
+      : log.length !== row.events || entry.revision !== row.revision)) return { ...row, mode: 'changed' };
+    if (state.protected && !active) return { ...row, mode: state.running ? 'active' : 'hot' };
+    cold = !active && cold && state.cold;
+    const keepFrom = active ? Math.min(row.activeFrom, boundary.from) : cold ? row.coldFrom : row.warmFrom;
     if (cfg.dryRun) return { ...row, keepFrom, mode: 'dry-run' };
     if (keepFrom <= 0 || (entry.decidedThrough >= keepFrom
       && !(cold && cfg.dropDerived && cap.cacheInfo?.()?.derivedMessages > 0))) {
@@ -201,11 +205,22 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     let cursor = Math.min(entry.decidedThrough, keepFrom), retry = keepFrom;
     let indexComplete = false, scanBlocked = false;
     const revision = entry.revision;
-    const seq = log.length;
+    const seq = log.length, anchor = log[seq - 1];
+    let activeBoundary = boundary;
+    const unchanged = () => {
+      if (!valid(entry, session, log)) return false;
+      const latest = protection(entry, session);
+      if (!active) return log.length === seq && entry.revision === revision && !latest.protected;
+      if (!latest.archiveRunning || log.length < seq || log[seq - 1] !== anchor) return false;
+      // A growing log alone is not permission: revalidate the authoritative current surface/cache
+      // seam before EVERY synchronous slice. Pending replacements/projections fail closed.
+      activeBoundary = cap.archiveBoundary?.(log, cfg.keepLastEvents);
+      return !!activeBoundary && activeBoundary.from >= keepFrom;
+    };
     // One index.advance per yielded operation, no lease crosses a yield or an await.
     for (let scans = 0; scans < cfg.indexSlicesPerSession; scans++) {
       if (runner.workMs() >= cfg.maxCycleWorkMs) return { ...row, ...counters, mode: 'work-deferred' };
-      if (!valid(entry, session, log) || entry.revision !== revision || protection(entry, session).protected) return { ...row, ...counters, mode: 'changed' };
+      if (!unchanged()) return { ...row, ...counters, mode: 'changed' };
       const status = pool.use(handle, index => {
         if (index.scanState() === 'rewound') { pool.invalidate(handle); return 'rewound'; }
         if (index.scanState() === 'advance') {
@@ -226,15 +241,18 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     }
     while (cursor < keepFrom) {
       if (runner.workMs() >= cfg.maxCycleWorkMs) break;
-      if (!valid(entry, session, log) || log.length !== seq || entry.revision !== revision || protection(entry, session).protected) {
+      if (!unchanged()) {
         entry.decidedThrough = Math.min(retry, cursor);
         return { ...row, ...counters, keepFrom, mode: 'changed' };
       }
       const end = Math.min(cursor + cfg.eventsPerSlice, keepFrom);
       pool.use(handle, index => {
         const output = substituteLog(log, index, { from: cursor, keepFrom: end,
-          types: cfg.types, hydrate: handle.hydrate, replaceEvent: cap.replace });
-        retry = Math.min(retry, output.decidedThrough);
+          types: cfg.types, hydrate: handle.hydrate, replaceEvent: cap.replace,
+          skipSeq: active ? activeBoundary.head : -1 });
+        // A successful batch returns its end, not a retry point. Latching that end would keep
+        // rescanning the first batch forever instead of advancing across quota-limited cycles.
+        if (output.decidedThrough < end) retry = Math.min(retry, output.decidedThrough);
         counters.touched += output.substituted;
         counters.pending += output.pending;
         counters.failures += output.failures;
@@ -253,12 +271,14 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     // A reader can refill a derived cache without appending. Re-drop it when this cold pass sees it.
     if (cold && cfg.dropDerived && valid(entry, session, log) && !protection(entry, session).protected
       && cap.cacheInfo?.()?.derivedMessages > 0 && cap.dropDerived?.(log, seq)) counters.droppedDerived++;
-    if (valid(entry, session, log)) yield* refreshResidency(entry, session, cap,
-      () => valid(entry, session, log) && entry.revision === revision && log.length === seq);
+    const refreshed = valid(entry, session, log) && (yield* refreshResidency(entry, session, cap,
+      () => valid(entry, session, log) && (active
+        ? log.length >= seq && log[seq - 1] === anchor : entry.revision === revision && log.length === seq)));
+    if (!refreshed) { entry.cacheStateKnown = false; entry.cacheSignature = null; }
     pool.use(handle, index => index.saveCache());
     entry.lastReapAt = now();
-    return { ...row, keepFrom, ...counters, mode: 'lazy', coldBudget: cold,
-      estimatedReductionMB: mb(Math.max(0, beforeResident - entry.residentBytes)),
+    return { ...row, keepFrom, ...counters, mode: active ? 'active-archive' : 'lazy', coldBudget: cold,
+      estimatedReductionMB: refreshed ? mb(Math.max(0, beforeResident - entry.residentBytes)) : 0,
       floorTrimmed: row.floor !== null && keepFrom > row.floor,
       residentMB: mb(entry.residentBytes), pinnedMB: mb(entry.pinnedBytes), cacheKnown: entry.cacheStateKnown };
   }
@@ -278,11 +298,15 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
       if (!Array.isArray(log)) { rows.push({ id: String(session.id), mode: 'residency-api-required', residentBytes: 0 }); continue; }
       const entry = seen(session, false);
       if (entry.logRef.deref() !== log) { entry.openedAt = now(); entry.lastActivity = now(); entry.revision++; }
-      const revision = entry.revision, length = log.length;
-      const check = () => valid(entry, session, log) && entry.revision === revision && log.length === length
+      const revision = entry.revision, length = log.length, anchor = log[length - 1];
+      const cap = residencyFor(session, Session);
+      const appendSafe = typeof cap?.archiveBoundary === 'function' && protection(entry, session).archiveRunning;
+      // Measurements are read-only; verified append growth does not invalidate the measured prefix.
+      // Per-event identity checks remain in updateLedger, and final completeness still checks the tail.
+      const check = () => valid(entry, session, log) && (appendSafe
+        ? log.length >= length && log[length - 1] === anchor : entry.revision === revision && log.length === length)
         && runner.workMs() < cfg.maxCycleWorkMs;
       if (!(yield* updateLedger(entry, session, check))) continue;
-      const cap = residencyFor(session, Session);
       const state = protection(entry, session);
       let floor = null;
       try {
@@ -297,8 +321,11 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
       const warm = tailWindow(entry, entry.measuredTo - warmStart, cfg.keepLastMB * 1048576);
       const cold = tailWindow(entry, cfg.coldKeepLastEvents, cfg.coldKeepLastMB * 1048576);
       const coldBytes = entry.residentBytes;
+      const archive = state.archiveRunning ? cap?.archiveBoundary?.(log, cfg.keepLastEvents) : null;
       if (!check()) continue;
-      rows.push({ id: entry.id, events: log.length, revision, residentBytes: entry.residentBytes,
+      rows.push({ id: entry.id, events: length, revision, residentBytes: entry.residentBytes,
+        activeFrom: archive ? Math.min(archive.from, Math.max(0, length - cfg.keepLastEvents)) : null,
+        archiveAnchor: appendSafe && anchor ? new WeakRef(anchor) : null,
         residentMB: mb(entry.residentBytes), pinnedMB: mb(entry.pinnedBytes), unknownEvents: entry.unknownEvents,
         cacheKnown: entry.cacheStateKnown, coldCacheKnown: entry.coldCacheKnown,
         cacheDroppable: typeof cap?.dropDerived === 'function',
@@ -333,7 +360,7 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     for (const row of selected) {
       if (!current()) return;
       const entry = records.get(row.id);
-      if (!entry || row.protected || !Number.isInteger(row.warmFrom)) { perSession.push(row); continue; }
+      if (!entry || (row.protected && !(row.activeFrom > 0)) || !Number.isInteger(row.warmFrom)) { perSession.push(row); continue; }
       if (state.sessions >= cfg.maxReapSessionsPerCycle || state.scannedBytes >= cfg.maxReapMBPerCycle * 1048576
         || runner.workMs() >= cfg.maxCycleWorkMs) {
         perSession.push({ ...row, mode: 'cycle-deferred' }); continue;
@@ -362,7 +389,7 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     const unmet = !complete || overBudget;
     return { tick: ticks, dryRun: cfg.dryRun, gc: false, heapMB: mb(after.heapUsed),
       heapBeforeGC: mb(before.heapUsed), rssMB: mb(after.rss), externalMB: mb(after.external), arrayBuffersMB: mb(after.arrayBuffers),
-      sessions: live.length, perSession: perSession.map(({ residentBytes, coldBytes, readAt, ...row }) => row),
+      sessions: live.length, perSession: perSession.map(({ residentBytes, coldBytes, readAt, archiveAnchor, ...row }) => row),
       globalBudget: { estimateMB: mb(total), beforeMB: mb(plan.total), budgetMB: cfg.globalResidentMB,
         targetMB: mb(plan.target), reclaiming: budgetActive, overBudget, complete, unmet, unknownEvents, unknownCaches,
         status: !complete ? 'unknown' : overBudget ? 'unmet' : 'within-estimate',

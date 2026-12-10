@@ -6,7 +6,11 @@ const ROUTE_HEADER = {
   config: { provider: 'demo', model: 'gpt-6.1-sol', reasoningEffort: 'max' },
 };
 
-function harness({ header = ROUTE_HEADER, chunks = [{ type: 'text', text: 'ok' }] } = {}) {
+function harness({
+  header = ROUTE_HEADER,
+  chunks = [{ type: 'text', text: 'ok' }],
+  services = {},
+} = {}) {
   const seen = [];
   const disposers = [];
   const logs = [];
@@ -19,12 +23,12 @@ function harness({ header = ROUTE_HEADER, chunks = [{ type: 'text', text: 'ok' }
   const sessions = {
     get(id) {
       if (id !== 'session-1') return undefined;
-      return { requestHeader: () => header };
+      return { requestHeader: () => header, id };
     },
   };
   const ctx = {
     logger: { info: (m) => logs.push(m), warn: (m) => logs.push(m) },
-    get: (service) => ({ llm, sessions })[service],
+    get: (service) => ({ llm, sessions, ...services })[service],
     effect: (factory) => {
       disposers.push(factory());
     },
@@ -157,5 +161,106 @@ test('diagnose: false keeps the stream but records nothing', async () => {
   apply(ctx, { diagnose: false });
   for await (const _ of llm.stream(COMPACTION)) void _;
   assert.equal(llm[STATS].lastStream, undefined);
+  dispose();
+});
+
+// --- the session's current selection drives the summary target -------------
+
+const SELECTION = { provider: 'demo', model: 'deepseek-flash', reasoningEffort: 'high' };
+
+/** Services a real profile provides: the live agent registry, the meter, the engine. */
+function liveServices({ selection = SELECTION, pressure = 100_000, summaryTarget } = {}) {
+  return {
+    agents: {
+      get: (id) => (id === 'session-1'
+        ? { model: { current: () => selection } }
+        : undefined),
+    },
+    tokenMeter: { measure: () => ({ totalTokens: pressure }) },
+    ...summaryTarget === undefined ? {} : { compaction: { config: summaryTarget } },
+  };
+}
+
+/** A fake LLM service that also answers `resolveModelInfo`. */
+function withCapability(llm, capability = {}) {
+  llm.resolveModelInfo = async () => ({
+    context: { contextWindow: 1_000_000 },
+    defaultMaxTokens: 128_000,
+    reasoning: { efforts: [{ id: 'low' }, { id: 'medium' }, { id: 'high' }, { id: 'max' }] },
+    ...capability,
+  });
+  return llm;
+}
+
+test('apply() summarizes with the model the session selects', async () => {
+  const { ctx, llm, seen, logs, dispose } = harness({ services: liveServices() });
+  withCapability(llm);
+  apply(ctx);
+  // The wrapper rewrites the call's route in place, so fixtures are passed as copies.
+  for await (const _ of llm.stream({ ...COMPACTION })) void _;
+  assert.equal(seen[0].provider, SELECTION.provider);
+  assert.equal(seen[0].model, SELECTION.model);
+  assert.equal(seen[0].reasoningEffort, 'high');
+  assert.equal(logs.some((line) => line.includes('current session selection')), true);
+  dispose();
+});
+
+test('apply() keeps a model too small for the conversation', async () => {
+  const services = liveServices({ pressure: 900_000 });
+  services.agents.get = () => ({ model: { current: () => ({ provider: 'demo', model: 'tiny' }) } });
+  const { ctx, llm, seen, logs, dispose } = harness({ services });
+  withCapability(llm, { context: { contextWindow: 200_000 } });
+  apply(ctx);
+  for await (const _ of llm.stream({ ...COMPACTION })) void _;
+  assert.equal(seen[0].model, 'gpt-6.1-sol', 'the routed model still summarizes');
+  assert.equal(logs.some((line) => line.includes('could not hold 900000 tokens')), true);
+  dispose();
+});
+
+test('apply() prices the summary from the selected model\'s own policy row', async () => {
+  const services = liveServices({
+    summaryTarget: {
+      maxTokens: 20000,
+      modelPolicies: [{ provider: 'demo', model: 'deepseek-flash', maxTokens: 96000 }],
+    },
+  });
+  const { ctx, llm, seen, dispose } = harness({ services });
+  withCapability(llm);
+  apply(ctx);
+  for await (const _ of llm.stream({ ...COMPACTION })) void _;
+  assert.equal(seen[0].model, 'deepseek-flash');
+  assert.equal(seen[0].maxTokens, 96000, 'the selected model\'s row prices the summary');
+  dispose();
+});
+
+test('apply() falls back to the global cap for a model without a row', async () => {
+  const services = liveServices({ summaryTarget: { maxTokens: 20000, modelPolicies: [] } });
+  services.agents.get = () => ({ model: { current: () => ({ provider: 'demo', model: 'unlisted' }) } });
+  const { ctx, llm, seen, dispose } = harness({ services });
+  withCapability(llm);
+  apply(ctx);
+  for await (const _ of llm.stream({ ...COMPACTION })) void _;
+  assert.equal(seen[0].model, 'unlisted');
+  assert.equal(seen[0].maxTokens, 20000);
+  dispose();
+});
+
+test('apply() keeps an explicitly configured summary target', async () => {
+  const services = liveServices({ summaryTarget: { summarizationProvider: 'demo', summarizationModel: 'cheap' } });
+  const { ctx, llm, seen, logs, dispose } = harness({ services });
+  withCapability(llm);
+  apply(ctx);
+  for await (const _ of llm.stream({ ...COMPACTION, provider: 'demo', model: 'cheap' })) void _;
+  assert.equal(seen[0].model, 'cheap', 'the configured target wins over the session selection');
+  assert.equal(logs.some((line) => line.includes('keeping that target instead of the session selection')), true);
+  dispose();
+});
+
+test('apply() keeps the routed model when followSelection is off', async () => {
+  const { ctx, llm, seen, dispose } = harness({ services: liveServices() });
+  withCapability(llm);
+  apply(ctx, { followSelection: false });
+  for await (const _ of llm.stream({ ...COMPACTION })) void _;
+  assert.equal(seen[0].model, COMPACTION.model);
   dispose();
 });

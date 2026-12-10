@@ -123,12 +123,35 @@ function currentModels(docs) {
         });
       }
       const label = `llm-pi-ai ${providerName}/${modelId}`;
+      // The normal output reservation is the cap the route declares: the model's
+      // own `maxTokens`, else the route's `defaultMaxTokens`. pi-ai resolves a
+      // model's output capability exactly that way (`entry.maxTokens ?? base ??
+      // request.defaultMaxTokens`), so a model row written by a provider installer
+      // that states only the route default still has a knowable reserve. Nothing
+      // declared at either level leaves it unknowable, which stays fatal instead
+      // of reserving zero and under-reporting the pressure budget.
+      const namesModelMax = model.maxTokens !== undefined;
+      const declaredMax = namesModelMax ? model.maxTokens : providerConfig.defaultMaxTokens;
+      if (declaredMax === undefined) {
+        fail(
+          `${label} 没有声明 maxTokens，provider ${providerName} 也没有 defaultMaxTokens，`
+          + '无法确定正常输出预留',
+          { entry: 'llm-pi-ai', provider: providerName, model: modelId },
+        );
+      }
       models.push({
         provider: providerName,
         model: modelId,
         name: typeof model.name === 'string' && model.name.trim() ? model.name.trim() : modelId,
         window: integer(model.contextWindow, `${label} contextWindow`, 1),
-        actualReserve: integer(model.maxTokens, `${label} maxTokens`, 0),
+        actualReserve: integer(
+          declaredMax,
+          namesModelMax ? `${label} maxTokens` : `${label} defaultMaxTokens`,
+          0,
+        ),
+        // Which field the reserve was read from, so the page can name it and the
+        // save path can explain that the row is not the one being written.
+        reserveField: namesModelMax ? 'maxTokens' : 'defaultMaxTokens',
         // The levels this model accepts as `reasoningEffort`. `false` declares
         // a non-reasoning model, so no level can be configured for it.
         efforts: isRecord(model.reasoningEfforts) ? Object.keys(model.reasoningEfforts) : [],
@@ -205,7 +228,9 @@ function pressureOf(model, headroom) {
 }
 
 function reserveSource(model) {
-  return `llm-pi-ai:providers.${model.provider}.models[${model.model}].maxTokens`;
+  return model.reserveField === 'defaultMaxTokens'
+    ? `llm-pi-ai:providers.${model.provider}.defaultMaxTokens`
+    : `llm-pi-ai:providers.${model.provider}.models[${model.model}].maxTokens`;
 }
 
 function buildSnapshot(profileText, homeText, paths) {
@@ -1389,7 +1414,7 @@ function normalizeRequest(body, snapshot) {
   // handed more than its own limit by the fallback.
   const capRows = rows.filter(row => Number.isInteger(row.ownMaxTokens) && row.ownMaxTokens > 0);
   if (summarizerUnlimited && capRows.length === 0) {
-    fail('模型清单里没有声明 maxTokens 的模型，无法用模型自己的输出上限', { field: 'summarizerMaxTokens' });
+    fail('模型清单里没有声明输出上限（maxTokens 或 defaultMaxTokens）的模型，无法用模型自己的输出上限', { field: 'summarizerMaxTokens' });
   }
   const summarizerMaxTokens = summarizerUnlimited
     ? Math.min(...capRows.map(row => row.ownMaxTokens))

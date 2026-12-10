@@ -512,22 +512,40 @@ export class Collaboration {
     }
     this.assertLive(agent); this.assertLive(resolution.target);
   }
+  /**
+   * Read-only Host API: ctx.get('sessionCollaboration')?.listCandidateModels(signal).
+   * Returns the exact collab_models rows, in user order, without requiring a live Agent.
+   * Each call reads current candidate settings; it never returns the broader model catalog.
+   */
+  async listCandidateModels(signal) {
+    signal = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal;
+    return this.run(async () => {
+      signal?.throwIfAborted();
+      const settings = this.modelSettings(), rows = [];
+      for (let index = 0; index < settings.candidates.length; index++) {
+        signal?.throwIfAborted();
+        const candidate = settings.candidates[index];
+        const isDefault = settings.default !== null && routeKey(settings.default) === routeKey(candidate);
+        const label = `${candidate.provider}/${candidate.model}`, capability = index + 1;
+        let info;
+        try { info = await this.ctx.llm.resolveModelInfo(candidate.provider, candidate.model, signal); }
+        catch {
+          signal?.throwIfAborted();
+          rows.push({ model: label, name: candidate.model, capability, ...(isDefault ? { default: true } : {}), available: false }); continue;
+        }
+        signal?.throwIfAborted();
+        const supported = (info?.reasoning?.efforts ?? []).map(level => level.id);
+        const efforts = allowedEffortsFor(candidate, supported);
+        const defaultEffort = efforts.length ? (candidate.reasoningEffort ?? this.highestEffort(efforts)) : undefined;
+        rows.push({ model: label, name: info?.name || candidate.model, capability, ...(isDefault ? { default: true } : {}), ...(efforts.length ? { efforts, defaultEffort } : {}) });
+      }
+      return { models: rows };
+    });
+  }
   async models(agent, input = {}) {
     this.assertLive(agent);
-    const settings = this.modelSettings(), rows = [];
-    for (let index = 0; index < settings.candidates.length; index++) {
-      const candidate = settings.candidates[index];
-      const isDefault = settings.default !== null && routeKey(settings.default) === routeKey(candidate);
-      const label = `${candidate.provider}/${candidate.model}`, capability = index + 1;
-      let info;
-      try { info = await this.ctx.llm.resolveModelInfo(candidate.provider, candidate.model); }
-      catch { rows.push({ model: label, name: candidate.model, capability, ...(isDefault ? { default: true } : {}), available: false }); continue; }
-      const supported = (info?.reasoning?.efforts ?? []).map(level => level.id);
-      const efforts = allowedEffortsFor(candidate, supported);
-      const defaultEffort = efforts.length ? (candidate.reasoningEffort ?? this.highestEffort(efforts)) : undefined;
-      rows.push({ model: label, name: info?.name || candidate.model, capability, ...(isDefault ? { default: true } : {}), ...(efforts.length ? { efforts, defaultEffort } : {}) });
-    }
-    const result = { models: rows };
+    const result = await this.listCandidateModels();
+    const rows = result.models;
     if (input.include_presets) {
       const presets = await this.ctx.agentPresets.list();
       result.presets = presets.filter(preset => !preset.broken).map(preset => ({ id: preset.id, ...(preset.name ? { name: preset.name } : {}) }));
