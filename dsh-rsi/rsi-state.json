@@ -1,0 +1,9 @@
+{
+  "workspaceRoot": "<absolute workspace path>",
+  "sessionId": null,
+  "sessionRoot": null,
+  "dataRoot": null,
+  "coordinatorSessionId": "<initiator Session ID>",
+  "excludeSessionIds": [],
+  "lastTime": null
+}

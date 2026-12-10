@@ -45,7 +45,7 @@
       "job/settled",
       "job/registered"
     ],
-    "logFile": "C:\\Users\\jihongwei01\\.dsh\\logs\\reaper-lazy.jsonl",
+    "logFile": "~/.dsh/logs/reaper-lazy.jsonl",
     "lazyLogFile": "",
     "lazyOpen": false,
     "lazyOpenHeadroomMB": 1024,
