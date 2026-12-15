@@ -6,7 +6,7 @@ import { scheduleConfigUpgrade } from './migrate-config.mjs';
 
 export { Config } from './config.mjs';
 export const name = 'local-session-reaper';
-export const inject = ['sessions', 'agents', 'timer'];
+export const inject = ['sessions', 'sessionData', 'sessionPersistence', 'agents', 'timer'];
 const VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 
 export function apply(ctx, rawConfig) {

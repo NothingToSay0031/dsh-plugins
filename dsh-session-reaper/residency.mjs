@@ -2,6 +2,7 @@
 import { createRequire } from 'node:module';
 import { types } from 'node:util';
 import { isDeepStrictEqual } from 'node:util';
+import { resolveDataSession, verifyDataSession, dataResidencyFor } from './sessiondata-residency.mjs';
 
 export const RESIDENCY = Symbol.for('dsh.session.replace-event-residency');
 const VERIFIED = new WeakMap();
@@ -306,6 +307,7 @@ function derivedCapability(Session) {
 
 /** True only when dropDerived/cacheInfo passed the detached class-level behavior probe. */
 export function verifyDerivedCacheSession(Session) {
+  if (verifyDataSession(Session)) return true;
   return derivedCapability(Session) !== null;
 }
 
@@ -387,6 +389,7 @@ function attachDerivedCache(adapter, session, capability) {
  * A failing/unknown implementation is left untouched; only an explicit native API is contractual.
  */
 export function verifyLegacySession(Session) {
+  if (verifyDataSession(Session)) return true;
   if (typeof Session !== 'function' || types.isProxy(Session)) return false;
   if (VERIFIED.has(Session)) return VERIFIED.get(Session);
   VERIFIED.set(Session, false); // Also closes recursive verification.
@@ -449,10 +452,18 @@ export function verifyLegacySession(Session) {
 
 /** Resolve from the running Host, never cwd or the plugin's own dependency graph. */
 export function resolveLegacySession(anchor = process.env.DSH_INSTALL_DIR ?? null) {
+  if (anchor === process.env.DSH_INSTALL_DIR) {
+    const Session = resolveDataSession();
+    if (Session) return Session;
+  }
   try {
     const entry = anchor === null ? process.argv[1] : anchor && `${anchor.replace(/[\\/]$/, '')}/package.json`;
     if (!entry) return null;
     const require = createRequire(entry);
+    try {
+      const Session = require('@deepseek-ai/dsh-session-store').Session;
+      if (verifyDataSession(Session)) return Session;
+    } catch { /* An older Host exposes its concrete class from dsh-session. */ }
     const Session = require('@deepseek-ai/dsh-session').Session;
     return verifyLegacySession(Session) ? Session : null;
   } catch { return null; }
@@ -465,7 +476,9 @@ export function residencyFor(session, LegacySession) {
   if (typeof native === 'function') {
     return { mode: 'native', replace: (seq, expected, replacement) => Reflect.apply(native, session, [seq, expected, replacement]) };
   }
-  if (native !== undefined || !verifyLegacySession(LegacySession)) return null;
+  if (native !== undefined) return null;
+  if (verifyDataSession(LegacySession)) return dataResidencyFor(session, LegacySession);
+  if (!verifyLegacySession(LegacySession)) return null;
   const adapter = adapterFor(session, LegacySession);
   if (!adapter) return null;
   // Probe the cache seam only for instances that already expose the exact-looking private slots.

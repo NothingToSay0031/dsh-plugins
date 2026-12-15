@@ -14,12 +14,11 @@ const settingsObject = z.object({
 function checkRoutes(input, ctx) {
   const keys = input.tiers.map(routeKey);
   if (new Set(keys).size !== keys.length) ctx.addIssue({ code: 'custom', message: 'Each candidate provider/model must appear only once.' });
+  if (input.default === null && keys.length) ctx.addIssue({ code: 'custom', message: 'Choose a default model when candidate models are configured.' });
   if (input.default !== null && !keys.includes(routeKey(input.default))) ctx.addIssue({ code: 'custom', message: 'Choose the default model from the candidate models.' });
 }
 export const settingsSchema = settingsObject.superRefine(checkRoutes);
-export const saveSchema = settingsObject.omit({ version: true }).extend({
-  default: routeSchema, tiers: z.array(selectionSchema).min(1).max(100),
-}).strict().superRefine(checkRoutes);
+export const saveSchema = settingsObject.omit({ version: true }).strict().superRefine(checkRoutes);
 const legacySelection = routeSchema.extend({ reasoningEffort: text.optional() }).strict();
 export const legacySettingsSchema = z.object({
   version: z.literal(1), revision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
@@ -32,19 +31,11 @@ export const domainSpec = {
   tables: {},
 };
 export const routeKey = selection => JSON.stringify([selection.provider, selection.model]);
-export const delegationSchema = z.object({
-  description: z.string().trim().min(1).max(500), prompt: z.string().min(1),
-  name: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/).refine(value => value !== 'lead').optional(),
-  cwd: z.string().min(1).optional(), agent_preset: text.optional(),
-  capability: z.number().int().min(1).max(100).optional(),
-  provider: text.optional(), model: text.optional(), reasoning_effort: text.optional(),
-}).strict().superRefine((input, ctx) => {
-  if ((input.provider === undefined) !== (input.model === undefined)) ctx.addIssue({ code: 'custom', message: 'Supply provider and model together.' });
-  if (input.capability !== undefined && input.model !== undefined) ctx.addIssue({ code: 'custom', message: 'Choose capability or provider/model, not both.' });
-});
-export const discoverySchema = z.object({ provider: text.optional(), model: text.optional() }).strict()
-  .refine(value => value.model === undefined || value.provider !== undefined, 'model requires provider');
-export const objectSchema = (properties, required = []) => ({ type: 'object', additionalProperties: false, properties, ...(required.length ? { required } : {}) });
+// Output budgets belong in runtime validation, not DSH's structural output schema.
+export const modelDiscoveryResultSchema = z.object({ models: z.array(z.object({
+  provider: text, model: text, name: z.string().max(300), capability: z.number().int().min(1).max(100),
+  default: z.boolean(), reasoningEffort: text.optional(), efforts: z.array(text).max(100),
+}).strict()).max(100) }).strict();
 
 export class AgentControlCenterRouterError extends Error {
   constructor(code, message) { super(message); this.name = 'AgentControlCenterRouterError'; this.code = code; }

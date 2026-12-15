@@ -45,7 +45,7 @@ function sessionMessages(run, sessionId) {
 }
 function reviewed(run) {
   const review = path.join(base, 'review.md'), decision = path.join(base, 'decision.md');
-  fs.writeFileSync(review, 'Observed a repeated project failure. Evidence task:0.');
+  fs.writeFileSync(review, 'Observed a repeated project failure. Evidence task:0. Recommendation: try a test framework. It was not adopted.');
   fs.writeFileSync(decision, 'Adopted the correction; await a natural follow-up task.');
   return ['--commit', run.id, '--review', review, '--decision', decision, '--discussion', 'coordinator:0'];
 }
@@ -70,6 +70,14 @@ try {
   run(reviewed(first), 0, { DSH_SESSION_ID: 'coordinator' });
   run(reviewed(first), 0, { DSH_SESSION_ID: 'coordinator' });
   assert.equal(query('SELECT revision FROM scopes')[0].revision, 1);
+  assert.match(fs.readFileSync(path.join(first.dir, 'review.md'), 'utf8'), /Recommendation: try a test framework/);
+  let dbCheck = new DatabaseSync(path.join(data, 'index.sqlite'));
+  try {
+    const stored = dbCheck.prepare('SELECT manifest FROM runs WHERE id=?').get(first.id);
+    const firstManifest = JSON.parse(stored.manifest);
+    assert.equal(firstManifest.decisionHistory.length, 0);
+  } finally { dbCheck.close(); }
+  assert.match(fs.readFileSync(path.join(first.dir, 'decision-history.md'), 'utf8'), /No prior committed review\/decision/);
   append(task, event(3, 1500, 'late persisted'));
   source('tools', [
     { type: 'tool/call', seq: 0, time: 1600, data: { name: 'read', callId: 'call-1', arguments: { path: 'src/a.cjs' } } },
@@ -82,7 +90,13 @@ try {
   run(['--until', '3000']);
   const second = pending();
   assert.match(messages(second), /`task`/); assert.match(messages(second), /`tools`/);
+  assert.match(messages(second), /decision-history\.md/);
+  const secondHistory = fs.readFileSync(path.join(second.dir, 'decision-history.md'), 'utf8');
+  assert.match(secondHistory, new RegExp(first.id));
+  assert.match(secondHistory, /review\.md/); assert.match(secondHistory, /decision\.md/);
   const secondManifest = JSON.parse(second.manifest);
+  assert.equal(secondManifest.decisionHistory.length, 1);
+  assert.equal(secondManifest.decisionHistory[0].runId, first.id);
   assert.equal(secondManifest.sessions.length, 2);
   assert.equal(secondManifest.sessions.reduce((total, item) => total + item.messages, 0), 4);
   assert.match(sessionMessages(second, 'tools'), /tool Session user note[\s\S]*tool Session assistant reply/);
@@ -116,12 +130,21 @@ try {
   run(['--until', '4500']);
   assert.equal(pending().id, incomplete.id); assert.equal(pending().until, 4000);
   assert.equal(JSON.parse(pending().manifest).complete, true);
+  const thirdManifest = JSON.parse(pending().manifest);
+  assert.deepEqual(thirdManifest.decisionHistory.map(item => item.runId), [first.id, second.id]);
+  const thirdHistory = fs.readFileSync(path.join(incomplete.dir, 'decision-history.md'), 'utf8');
+  assert.match(thirdHistory, new RegExp(first.id)); assert.match(thirdHistory, new RegExp(second.id));
   assert.match(messages(pending()), /`partial`/);
   assert.match(sessionMessages(pending(), 'partial'), /complete after retry/);
   assert.equal(query('SELECT last_time FROM scopes')[0].last_time, 3000);
   const committedRun = query("SELECT * FROM runs WHERE status='committed' ORDER BY until DESC LIMIT 1")[0];
-  fs.rmSync(path.join(committedRun.dir, JSON.parse(committedRun.manifest).sessions[0].file));
+  const committedManifest = JSON.parse(committedRun.manifest);
+  fs.rmSync(path.join(committedRun.dir, committedManifest.sessions[0].file));
   run(['--check'], 2);
+  if (Array.isArray(committedManifest.decisionHistory)) {
+    fs.rmSync(path.join(committedRun.dir, 'decision-history.md'));
+    run(['--check'], 2);
+  }
   assert.equal(cleanText('<system-reminder>x</system-reminder>\nreal correction', 'user').text.trim(), 'real correction');
   assert.equal(cleanText('Repeat this correction', 'user').text, 'Repeat this correction');
   assert.equal(cleanText('> <system-reminder>quoted</system-reminder>', 'user').removed.length, 0);

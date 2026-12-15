@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-session-reaper",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -18,6 +18,9 @@
     "config.mjs",
     "migrate-config.mjs",
     "fork-compat.mjs",
+    "data-fork-compat.mjs",
+    "bounded-persistence.mjs",
+    "sessiondata-residency.mjs",
     "lazy.mjs",
     "lazy-open.mjs",
     "index-pool.mjs",
@@ -30,7 +33,7 @@
     "pressure.mjs"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check runtime.mjs && node --check budget.mjs && node --check scheduler.mjs && node --check config.mjs && node --check migrate-config.mjs && node --check fork-compat.mjs && node --check lazy.mjs && node --check lazy-open.mjs && node --check index-pool.mjs && node --check diagnostics.mjs && node --check residency.mjs && node --check pressure.mjs",
+    "check": "node --check index.js && node --check runtime.mjs && node --check budget.mjs && node --check scheduler.mjs && node --check config.mjs && node --check migrate-config.mjs && node --check fork-compat.mjs && node --check data-fork-compat.mjs && node --check bounded-persistence.mjs && node --check sessiondata-residency.mjs && node --check lazy.mjs && node --check lazy-open.mjs && node --check index-pool.mjs && node --check diagnostics.mjs && node --check residency.mjs && node --check pressure.mjs",
     "test": "node --test test/*.test.mjs",
     "test:installed": "node test/run-installed.mjs",
     "bench:governor": "node bench/run-governor-soak.mjs"
@@ -41,6 +44,6 @@
     }
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.3"
+    "dsh": "^0.3.0-rc.2"
   }
 }

@@ -54,12 +54,6 @@ function fakeReact(states = []) {
 function fakeRequire(react) {
   return name => {
     if (name === 'react') return react;
-    if (name === '@deepseek-ai/dsh-client-ui-primitives') {
-      return {
-        IconCompactOutlineRegular: function IconCompactOutlineRegular() { return null; },
-        MenuItemButton: function MenuItemButton() { return null; },
-      };
-    }
     throw new Error(`unexpected require: ${name}`);
   };
 }
@@ -200,6 +194,31 @@ function server(calls, saveResponse = { ok: true, compaction: { changed: true, m
   };
 }
 
+test('sidebar launcher uses a plain menu row, SVG icon and native menu keyboard semantics', async () => {
+  for (const current of [false, true]) {
+    const { loaded } = await loadClient();
+    const registrations = [], events = [];
+    const ctx = fakeContext(registrations, { activePanelId: current ? 'agent-control-center' : null }, { withLocale: false });
+    ctx.layout.selectPanel = id => events.push(`open:${id}`);
+    loaded.factory(fakeRequire(fakeReact())).apply(ctx);
+    const registration = registrations.find(entry => entry.options.name === 'sidebar.panellist.actions');
+    const entry = registration.component({ onDismiss: () => events.push('dismiss') });
+    const row = entry.type(entry.props);
+    const button = byType(row, 'button')[0];
+    assert.equal(button.props.role, 'menuitem');
+    assert.equal(button.props.className, 'acc-sidebar-menu-item');
+    assert.equal(button.props.style, undefined, 'menu entry does not inherit page button borders or selected fill');
+    assert.equal(button.props['aria-current'], current ? 'page' : undefined);
+    assert.match(text(button), /代理调度台/);
+    assert.doesNotMatch(text(button), /≡/);
+    assert.equal(byType(button, 'svg').length, 1);
+    assert.equal(byType(button, 'svg')[0].props['aria-hidden'], true);
+    assert.match(text(byType(row, 'style')[0]), /\.acc-sidebar-menu-item:focus-visible/);
+    button.props.onClick();
+    assert.deepEqual(events, ['dismiss', 'open:agent-control-center']);
+  }
+});
+
 test('one page renders both editors and only one save without tabs', async () => {
   const a = await app(server([]));
   const { loaded } = await loadClient();
@@ -214,8 +233,11 @@ test('one page renders both editors and only one save without tabs', async () =>
   assert.match(text(a.root.tree), /保存全部设置/);
   assert.equal(byType(a.root.tree, 'button')[0].props.disabled, false);
   assert.equal(a.source.split('__ModuleLoader__.load(').length - 1, 1);
-  assert.match(text(a.compaction.tree), /关闭勾选预设中已有的工具结果剪枝/);
-  assert.match(text(a.compaction.tree), /原生子代理工具迁移到代理调度台/);
+  assert.match(text(a.compaction.tree), /关闭声明了该项的工具结果剪枝/);
+  assert.match(text(a.compaction.tree), /为选中的预设应用子代理路由/);
+  assert.match(text(a.router.tree), /modelSelection: true/);
+  assert.match(text(a.router.tree), /添加候选，设置默认模型和思考强度/);
+  assert.match(text(a.router.tree), /所选模型（含默认模型）需在 DSH 子代理模型设置中授权给 Session/);
   assert.equal(byType(a.compaction.tree, 'button').some(item => /保存/.test(text(item))), false);
   assert.equal(byType(a.router.tree, 'button').some(item => /保存/.test(text(item))), false);
 });
@@ -227,9 +249,91 @@ test('unchanged valid routing still permits migration: one combined POST with fu
   const saves = calls.filter(call => call.pathname === '/api/agent-control-center');
   assert.equal(saves.length, 1);
   assert.deepEqual(saves[0].body.routing, { revision: 2, default: FAST, tiers: [TIER] });
-  assert.deepEqual(saves[0].body.compaction, { models: [{ ...FAST, enabled: true, compactAtTokens: 60000 }], presets: ['standard'], dropUndeclared: false, retainTokens: 30000, headroomTokens: 8192, summarizerMaxTokens: 20000 });
+  assert.deepEqual(saves[0].body.compaction, { models: [{ ...FAST, enabled: true, compactAtTokens: 60000 }], presets: ['standard'], retainTokens: 30000, headroomTokens: 8192, summarizerMaxTokens: 20000 });
   assert.match(text(a.root.tree), /全部设置已保存/);
   assert.equal(calls.some(call => call.pathname === '/api/agent-control-center/routing' && call.body.payload.method === 'save'), false);
+});
+
+test('editing either editor clears combined success without clearing it during accept', async () => {
+  const a = await app(server([]));
+  const save = async () => {
+    await byType(a.root.tree, 'button')[0].props.onClick(); a.render();
+    a.render();
+    assert.match(text(a.root.tree), /全部设置已保存/);
+  };
+  await save();
+  const input = byType(a.compaction.tree, 'input').find(item => item.props.value === '60000');
+  input.props.onChange({ target: { value: '65000' } }); a.render();
+  assert.doesNotMatch(text(a.root.tree), /全部设置已保存/);
+  await save();
+  const effort = a.hooks.mount(byFunction(a.router.tree, 'EffortSelect')[0]);
+  byType(effort.tree, 'select')[0].props.onChange({ target: { value: 'high' } }); a.render();
+  assert.doesNotMatch(text(a.root.tree), /全部设置已保存/);
+});
+
+async function appWithEfforts(efforts, tier) {
+  const snapshot = { ...SNAPSHOT, models: [{ ...MODELS[0], efforts }], settings: { ...SNAPSHOT.settings, tiers: [tier] } };
+  const handler = server([]);
+  return app(async (url, options) => {
+    if (new URL(url).pathname !== '/api/agent-control-center/routing') return handler(url, options);
+    const body = JSON.parse(options.body);
+    return { ok: true, json: async () => ({ type: 'server-response', rpcId: body.rpcId, result: { ok: true, value: snapshot } }) };
+  });
+}
+
+test('removed allowed effort is visible and removable while preserving valid default', async () => {
+  const a = await appWithEfforts([{ id: 'high', name: 'High' }], { ...FAST, allowedEfforts: ['low', 'high'], reasoningEffort: 'high' });
+  assert.equal(byType(a.root.tree, 'button')[0].props.disabled, true);
+  assert.match(text(a.router.tree), /保存前请更换不可用模型或不支持的强度/);
+  const warning = a.hooks.mount(byFunction(a.router.tree, 'SelectionWarning')[0]);
+  assert.match(text(warning.tree), /不支持此思考强度.*low/);
+  const effort = a.hooks.mount(byFunction(a.router.tree, 'EffortSelect')[0]);
+  assert.match(text(effort.tree), /low.*不支持此思考强度/);
+  const obsolete = byType(effort.tree, 'input').find(item => !item.props.disabled);
+  obsolete.props.onChange({ target: { checked: false } }); a.render();
+  const selection = byFunction(a.router.tree, 'EffortSelect')[0].props.selection;
+  assert.deepEqual(JSON.parse(JSON.stringify(selection)), { ...FAST, allowedEfforts: ['high'], reasoningEffort: 'high' });
+  assert.equal(byType(a.root.tree, 'button')[0].props.disabled, false);
+});
+
+test('removed default effort can be replaced then removed from the allowlist', async () => {
+  const a = await appWithEfforts([{ id: 'high' }], { ...FAST, allowedEfforts: ['low', 'high'], reasoningEffort: 'low' });
+  let effort = a.hooks.mount(byFunction(a.router.tree, 'EffortSelect')[0]);
+  assert.equal(byType(effort.tree, 'select')[0].props.disabled, false);
+  byType(effort.tree, 'select')[0].props.onChange({ target: { value: 'high' } }); a.render();
+  effort = a.hooks.mount(byFunction(a.router.tree, 'EffortSelect')[0]);
+  byType(effort.tree, 'input').find(item => !item.props.disabled).props.onChange({ target: { checked: false } }); a.render();
+  assert.equal(byFunction(a.router.tree, 'EffortSelect')[0].props.selection.reasoningEffort, 'high');
+  assert.equal(byType(a.root.tree, 'button')[0].props.disabled, false);
+});
+
+test('removing an obsolete default keeps other efforts and prompts for a new default', async () => {
+  const a = await appWithEfforts([{ id: 'high' }], { ...FAST, allowedEfforts: ['low', 'high'], reasoningEffort: 'low' });
+  let effort = a.hooks.mount(byFunction(a.router.tree, 'EffortSelect')[0]);
+  const low = byType(effort.tree, 'label').find(item => /low.*不支持此思考强度/.test(text(item)));
+  byType(low, 'input')[0].props.onChange({ target: { checked: false } }); a.render();
+  const warning = a.hooks.mount(byFunction(a.router.tree, 'SelectionWarning')[0]);
+  assert.match(text(warning.tree), /请勾选允许的强度并选择默认强度/);
+  assert.equal(byType(a.root.tree, 'button')[0].props.disabled, true);
+  assert.deepEqual(Array.from(byFunction(a.router.tree, 'EffortSelect')[0].props.selection.allowedEfforts), ['high']);
+  effort = a.hooks.mount(byFunction(a.router.tree, 'EffortSelect')[0]);
+  assert.match(text(effort.tree), /请选择默认强度/);
+  byType(effort.tree, 'select')[0].props.onChange({ target: { value: 'high' } }); a.render();
+  assert.equal(byType(a.root.tree, 'button')[0].props.disabled, false);
+});
+
+test('model with no efforts can clear obsolete default and allowlist', async () => {
+  const a = await appWithEfforts([], { ...FAST, allowedEfforts: ['low', 'high'], reasoningEffort: 'high' });
+  let effort = a.hooks.mount(byFunction(a.router.tree, 'EffortSelect')[0]);
+  assert.equal(byType(effort.tree, 'select')[0].props.disabled, false);
+  byType(effort.tree, 'select')[0].props.onChange({ target: { value: '' } }); a.render();
+  assert.equal(byFunction(a.router.tree, 'EffortSelect')[0].props.selection.reasoningEffort, undefined);
+  for (let i = 0; i < 2; i++) {
+    effort = a.hooks.mount(byFunction(a.router.tree, 'EffortSelect')[0]);
+    byType(effort.tree, 'input').find(item => item.props.checked).props.onChange({ target: { checked: false } }); a.render();
+  }
+  assert.equal(byFunction(a.router.tree, 'EffortSelect')[0].props.selection.allowedEfforts.length, 0);
+  assert.equal(byType(a.root.tree, 'button')[0].props.disabled, false);
 });
 
 test('candidate efforts use named catalog entries, protect default checkbox and restrict default selector', async () => {
@@ -290,6 +394,86 @@ test('partial errors preserve drafts, surface partial data and never claim all s
   assert.doesNotMatch(text(a.root.tree), /全部设置已保存/);
   assert.equal(byType(a.root.tree, 'button')[0].props.disabled, true);
   assert.equal(byFunction(a.router.tree, 'EffortSelect')[0].props.selection.reasoningEffort, 'high');
+});
+
+test('unconfigured routing can save compaction while preserving native defaults', async () => {
+  const calls = [], empty = { ...SNAPSHOT, settings: { version: 2, revision: 0, default: null, tiers: [] } };
+  const handler = server(calls, { ok: true, compaction: { changed: true }, routing: empty });
+  const a = await app(async (url, options) => {
+    if (new URL(url).pathname !== '/api/agent-control-center/routing') return handler(url, options);
+    const body = JSON.parse(options.body);
+    return { ok: true, json: async () => ({ type: 'server-response', rpcId: body.rpcId, result: { ok: true, value: empty } }) };
+  });
+  assert.equal(byType(a.root.tree, 'button')[0].props.disabled, false);
+  await byType(a.root.tree, 'button')[0].props.onClick();
+  assert.deepEqual(calls.find(call => call.pathname === '/api/agent-control-center').body.routing,
+    { revision: 0, default: null, tiers: [] });
+});
+
+test('configured routing clears only after confirmation and saves null plus empty tiers through the single save', async () => {
+  const calls = [], empty = { ...SNAPSHOT, settings: { version: 2, revision: 3, default: null, tiers: [] } };
+  const a = await app(server(calls, { ok: true, compaction: { changed: true }, routing: empty }));
+  const button = label => byType(a.router.tree, 'button').find(item => text(item) === label);
+  const writes = () => calls.filter(call => call.pathname === '/api/agent-control-center');
+  button('清空路由，恢复原生默认').props.onClick(); a.render();
+  assert.match(text(a.router.tree), /清空当前路由草稿/);
+  assert.equal(byFunction(a.router.tree, 'EffortSelect').length, 1);
+  assert.equal(byType(a.root.tree, 'button')[0].props.disabled, true);
+  button('取消').props.onClick(); a.render();
+  assert.equal(byFunction(a.router.tree, 'EffortSelect').length, 1);
+  button('清空路由，恢复原生默认').props.onClick(); a.render();
+  button('确认清空草稿').props.onClick(); a.render();
+  assert.equal(byFunction(a.router.tree, 'EffortSelect').length, 0);
+  assert.equal(byFunction(a.router.tree, 'ModelSelect').find(item => item.props.id.endsWith('-default-model')).props.selection, null);
+  assert.match(text(a.router.tree), /有未保存的更改/);
+  assert.equal(writes().length, 0);
+  assert.equal(calls.filter(call => call.pathname === '/api/agent-control-center/routing').length, 1);
+  assert.equal(byType(a.root.tree, 'button')[0].props.disabled, false);
+  await byType(a.root.tree, 'button')[0].props.onClick(); a.render();
+  assert.equal(writes().length, 1);
+  assert.deepEqual(writes()[0].body.routing, { revision: 2, default: null, tiers: [] });
+  assert.match(text(a.root.tree), /全部设置已保存/);
+});
+
+test('save reread failure preserves both drafts and reports partial success', async () => {
+  let reads = 0;
+  const handler = server([]), a = await app(async (url, options) => {
+    if (new URL(url).pathname === '/api/agent-control-center/compaction' && ++reads > 1) {
+      return { ok: false, status: 503, json: async () => ({ error: { message: 'read unavailable' } }) };
+    }
+    return handler(url, options);
+  });
+  const input = byType(a.compaction.tree, 'input').find(item => item.props.value === '60000');
+  input.props.onChange({ target: { value: '65000' } });
+  const effort = a.hooks.mount(byFunction(a.router.tree, 'EffortSelect')[0]);
+  byType(effort.tree, 'select')[0].props.onChange({ target: { value: 'high' } });
+  a.render();
+  await byType(a.root.tree, 'button')[0].props.onClick(); a.render();
+  assert.match(text(a.root.tree), /REFRESH_FAILED/);
+  assert.doesNotMatch(text(a.root.tree), /全部设置已保存/);
+  assert.equal(byType(a.root.tree, 'button')[0].props.disabled, true);
+  assert.equal(byFunction(a.router.tree, 'EffortSelect')[0].props.selection.reasoningEffort, 'high');
+  assert.equal(byType(a.compaction.tree, 'input').find(item => item.props.type === 'number').props.value, '65000');
+  assert.match(text(a.compaction.tree), /当前草稿未被替换/);
+});
+
+test('compaction dirty reload confirms and failed reload keeps editable draft visible', async () => {
+  let reads = 0;
+  const handler = server([]), a = await app(async (url, options) => {
+    if (new URL(url).pathname === '/api/agent-control-center/compaction' && ++reads > 1) {
+      return { ok: false, status: 503, json: async () => ({ error: { message: 'read unavailable' } }) };
+    }
+    return handler(url, options);
+  });
+  byType(a.compaction.tree, 'input').find(item => item.props.value === '60000').props.onChange({ target: { value: '65000' } });
+  a.compaction.render();
+  byType(a.compaction.tree, 'button').find(item => text(item) === '重新读取').props.onClick();
+  a.compaction.render();
+  assert.match(text(a.compaction.tree), /当前草稿将被服务器最新配置替换/);
+  await byType(a.compaction.tree, 'button').find(item => text(item) === '放弃更改并重新加载').props.onClick();
+  a.compaction.render();
+  assert.equal(byType(a.compaction.tree, 'input').find(item => item.props.type === 'number').props.value, '65000');
+  assert.match(text(a.compaction.tree), /当前草稿未被替换/);
 });
 
 test('routing dirty reload asks confirmation and does not silently replace draft', async () => {

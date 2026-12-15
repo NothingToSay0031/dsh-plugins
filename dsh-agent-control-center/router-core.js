@@ -1,4 +1,8 @@
-import { saveSchema, routeKey, fail } from './router-contracts.js';
+import { saveSchema, modelDiscoveryResultSchema, routeKey, fail } from './router-contracts.js';
+
+const MAX_PROVIDER_ERROR_LENGTH = 500;
+const providerError = error => String(error).slice(0, MAX_PROVIDER_ERROR_LENGTH);
+const displayName = (name, fallback) => typeof name === 'string' && name.trim() ? name.slice(0, 300) : fallback;
 
 export class AgentControlCenterRouter {
   constructor(ctx, domain) {
@@ -62,10 +66,10 @@ export class AgentControlCenterRouter {
             models.push({ provider: provider.id, providerName: provider.name || provider.id, model: model.id, name: info.name || model.name || model.id, available: true, efforts: (info.reasoning?.efforts ?? []).map(({ id, name }) => ({ id, ...(name ? { name } : {}) })) });
           } catch (error) {
             models.push({ provider: provider.id, providerName: provider.name || provider.id, model: model.id, name: model.name || model.id, available: false, efforts: [] });
-            failures.push({ provider: `${provider.id}/${model.id}`, error: String(error) });
+            failures.push({ provider: `${provider.id}/${model.id}`, error: providerError(error) });
           }
         }
-      } catch (error) { failures.push({ provider: provider.id, error: String(error) }); }
+      } catch (error) { failures.push({ provider: provider.id, error: providerError(error) }); }
     }
     return { models: [...new Map(models.map(row => [routeKey(row), row])).values()], failures };
   }
@@ -118,14 +122,14 @@ export class AgentControlCenterRouter {
   }
   async choose(input, signal) {
     const settings = await this.snapshot(signal);
-    if (settings.default === null) fail('SETUP_REQUIRED', 'Select candidate models, then choose and save a default model in Compaction and subagents settings first.');
+    if (settings.default === null) fail('SETUP_REQUIRED', 'Save a default subagent candidate in Compaction and subagents settings.');
     let selection;
     if (input.capability !== undefined) {
       selection = settings.tiers[input.capability - 1];
       if (!selection) fail('CAPABILITY_UNAVAILABLE', `capability must be between 1 and ${settings.tiers.length}; omit it to use the default model.`);
     } else if (input.model !== undefined) {
       selection = settings.tiers.find(candidate => candidate.provider === input.provider && candidate.model === input.model);
-      if (!selection) fail('MODEL_NOT_ALLOWED', 'This model is not in the current default or capability tiers. Use list_subagent_models; only the user can enable models.');
+      if (!selection) fail('MODEL_NOT_ALLOWED', 'Choose a configured candidate from list_subagent_models.');
     } else selection = settings.tiers.find(candidate => routeKey(candidate) === routeKey(settings.default));
     if (!selection) fail('MODEL_NOT_ALLOWED', 'The configured default route is not a candidate. Reload settings.');
     const effort = input.reasoning_effort ?? selection.reasoningEffort;
@@ -151,12 +155,14 @@ export class AgentControlCenterRouter {
       try {
         const info = await this.ctx.llm.resolveModelInfo(selection.provider, selection.model, signal);
         const supported = (info.reasoning?.efforts ?? []).map(effort => effort.id);
-        models.push({ ...candidate, name: info.name || selection.model, efforts: allowedEfforts.filter(effort => supported.includes(effort)), available: true });
+        models.push({ ...candidate, name: displayName(info.name, selection.model), efforts: allowedEfforts.filter(effort => supported.includes(effort)) });
       } catch (error) {
         signal?.throwIfAborted();
-        models.push({ ...candidate, efforts: [], available: false, error: String(error) });
+        // A saved candidate can outlive a provider/model installation. Keep
+        // that state in the settings UI, but omit it from the model-facing
+        // discovery result so the Agent sees only selectable candidates.
       }
     }
-    return { models };
+    return modelDiscoveryResultSchema.parse({ models });
   }
 }

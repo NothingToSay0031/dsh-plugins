@@ -2,9 +2,7 @@ import { z } from 'zod';
 
 const requestSchema = z.object({ compaction: z.record(z.string(), z.unknown()), routing: z.unknown() }).strict();
 
-// Serialize unified saves. Both sides are preflighted before the first write.
-// The two durable stores are not one transaction: report exact partial success
-// rather than rolling back over a newer external file edit or hiding the result.
+// Validate both stores, serialize writes, and report each persisted result.
 export function createCombinedSaver({ router, applyCompaction, snapshotRouting }) {
   let queue = Promise.resolve();
   function save(raw) {

@@ -8,11 +8,19 @@ const string = z.string().trim().min(1);
 export const inputs = {
   // `include_blank` is accepted but no longer advertised: blank Sessions never list, and an exact id still addresses them.
   collab_discover: z.object({ query: z.string().max(200).optional(), name: string.max(100).optional(), session_id: string.max(200).optional(), workspace: string.max(1000).optional(), offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(), limit: z.number().int().min(1).max(100).optional(), include_workspaces: z.boolean().optional(), include_blank: z.boolean().optional() }).strict(),
-  collab_send: z.object({ target_name: string.max(100).optional(), target_session_id: string.max(200).optional(), target_workspace: string.max(1000).optional(), text: string.max(16000), request_id: string.max(160) }).strict()
-    .refine(value => (value.target_name === undefined) !== (value.target_session_id === undefined), 'Supply exactly one of target_name or target_session_id'),
+  collab_send: z.object({ target_name: string.max(100).optional(), target_session_id: string.max(200).optional(), target_workspace: string.max(1000).optional(), thread_id: string.max(200).optional(), text: string.max(16000).optional(), request_id: string.max(160).optional(), digest: string.max(2000).optional(), batch: z.array(z.object({ target_name: string.max(100).optional(), target_session_id: string.max(200).optional(), target_workspace: string.max(1000).optional(), thread_id: string.max(200).optional(), text: string.max(16000), request_id: string.max(160) }).strict()).min(1).max(20).optional() }).strict()
+    .superRefine((value, ctx) => {
+      if (value.batch !== undefined) {
+        if (value.text !== undefined || value.request_id !== undefined || value.target_name !== undefined || value.target_session_id !== undefined || value.target_workspace !== undefined || value.thread_id !== undefined) ctx.addIssue({ code: 'custom', path: ['batch'], message: 'batch cannot be combined with single-message fields' });
+        for (const [index, item] of (value.batch ?? []).entries()) if ((item.target_name === undefined) === (item.target_session_id === undefined)) ctx.addIssue({ code: 'custom', path: ['batch', index], message: 'Supply exactly one of target_name or target_session_id' });
+        return;
+      }
+      if (value.text === undefined || value.request_id === undefined) ctx.addIssue({ code: 'custom', path: ['text'], message: 'text and request_id are required' });
+      if ((value.target_name === undefined) === (value.target_session_id === undefined)) ctx.addIssue({ code: 'custom', path: ['target_name'], message: 'Supply exactly one of target_name or target_session_id' });
+    }),
 
   collab_reply: z.object({ message_id: string.max(200), text: string.max(16000), request_id: string.max(160) }).strict(),
-  collab_history: z.object({ before: string.optional() }).strict(),
+  collab_history: z.object({ before: string.max(200).optional(), cursor: string.max(200).optional(), after: string.max(200).optional(), limit: z.number().int().min(1).max(50).optional(), thread_id: string.max(200).optional(), peer_session_id: string.max(200).optional(), message_id: string.max(200).optional() }).strict(),
   // `include_efforts` is accepted but no longer advertised: allowed efforts are always listed.
   collab_models: z.object({ include_efforts: z.boolean().optional(), include_presets: z.boolean().optional() }).strict(),
   collab_create_session: z.object({ workspace_id: string.optional(), title: string.max(100), capability: z.number().int().min(1).optional(), model: string.max(300).optional(), reasoning_effort: string.max(100).optional(), request_id: string.max(160), prompt: string.max(16000).optional(), agent_preset: string.max(100).optional() }).strict()

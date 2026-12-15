@@ -1,16 +1,19 @@
 /** Post-open residency governance. Disk logs are never mutated and every index lease is synchronous. */
 import fs from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createLedger, updateLedger, refreshResidency, tailWindow, planGlobalBudget, coldResidency } from './budget.mjs';
 import { createSliceRunner } from './scheduler.mjs';
 import { createLogIndexPool, createRetiredIndexCache } from './index-pool.mjs';
 import { clearHydration, createTelemetryWriter, hydrationStats, makeEventGuard, setHydrationLimit, substituteLog, surfaceFloor } from './lazy.mjs';
-import { resolveLegacySession, residencyFor } from './residency.mjs';
+import { resolveLegacySession, residencyFor, verifyDerivedCacheSession } from './residency.mjs';
+import { verifyDataSession } from './sessiondata-residency.mjs';
 import { installLazyOpen } from './lazy-open.mjs';
 import { installForkCompat } from './fork-compat.mjs';
+import { installDataForkCompat } from './data-fork-compat.mjs';
+import { installBoundedPersistence } from './bounded-persistence.mjs';
 
 const KEY = Symbol.for('dsh-session-reaper.governor.v1');
 const original = service => service?.[Symbol.for('cordis.original')] ?? service;
@@ -35,7 +38,10 @@ function logFileFor(id, override) {
 function vocabulary() {
   const guard = { known: null, adopt: null, resolved: false };
   try {
-    const require = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'));
+    const anchor = process.env.DSH_INSTALL_DIR ? join(process.env.DSH_INSTALL_DIR, 'package.json')
+      : isAbsolute(process.argv[1] ?? '') ? process.argv[1] : null;
+    if (!anchor) return guard;
+    const require = createRequire(anchor);
     const module = require('@deepseek-ai/dsh-session');
     guard.known = module.KNOWN_SESSION_EVENT_TYPES;
     guard.adopt = module.adoptSessionEvent;
@@ -80,10 +86,16 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
   const retired = sessions[retiredKey] ??= createRetiredIndexCache();
   const pool = createLogIndexPool({ maxEntries: cfg.indexCacheSize, maxBytes: cfg.indexCacheMB * 1048576, retiredCache: retired });
   const guard = vocabulary();
-  const uninstallForkCompat = installForkCompat(sessions, { Session });
-  // Existing fake/foreign stores in offline tests do not implement fork. A live store that does
-  // must pass the compatibility seam before introducing any more lazy seed-incompatible events.
-  const forkReady = typeof sessions.fork !== 'function' || typeof uninstallForkCompat === 'function';
+  let dataService, persistence;
+  try { dataService = original(ctx.get('sessionData')); } catch {}
+  try { persistence = original(ctx.get('sessionPersistence')); } catch {}
+  const dataBacked = verifyDataSession(Session);
+  const uninstallForkCompat = dataService ? installDataForkCompat(dataService) : installForkCompat(sessions, { Session });
+  // New stores have no fork method: absence is no longer evidence of compatibility.
+  // Offline fake stores without a data service retain their explicit test-only route.
+  const forkReady = typeof uninstallForkCompat === 'function'
+    || (!dataService && !dataBacked && typeof sessions.fork !== 'function');
+  const uninstallBounded = persistence && !cfg.dryRun ? installBoundedPersistence(persistence) : null;
   setHydrationLimit(cfg.hydrationCacheSize, cfg.hydrationCacheMB * 1048576);
   let uninstallLazyOpen = null;
   const handlesByFile = new Map();
@@ -178,6 +190,7 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     const log = own(session, 'log');
     const cap = residencyFor(session, Session);
     if (!cap || !forkReady) return { ...row, mode: 'residency-api-required', forkCompatible: forkReady };
+    if (persistence && !cfg.dryRun && !uninstallBounded) return { ...row, mode: 'persistence-api-required' };
     const state = protection(entry, session);
     const boundary = state.archiveRunning ? cap.archiveBoundary?.(log, cfg.keepLastEvents) : null;
     const active = state.protected && Number.isInteger(row.activeFrom) && !!boundary;
@@ -239,6 +252,10 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
       pool.use(handle, index => index.saveCache());
       return { ...row, ...counters, keepFrom, mode: 'indexing' };
     }
+    // Both the decoded-log handoff memo and a write-open handle's primed prefix
+    // can retain opened events. Release only a verified unchanged durable prefix.
+    const storageResidency = uninstallBounded?.releaseResidency?.(entry.id);
+    if (storageResidency?.primedRetained) return { ...row, keepFrom, mode: 'persistence-retained', storageResidency };
     while (cursor < keepFrom) {
       if (runner.workMs() >= cfg.maxCycleWorkMs) break;
       if (!unchanged()) {
@@ -278,6 +295,7 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     pool.use(handle, index => index.saveCache());
     entry.lastReapAt = now();
     return { ...row, keepFrom, ...counters, mode: active ? 'active-archive' : 'lazy', coldBudget: cold,
+      storageResidency,
       estimatedReductionMB: refreshed ? mb(Math.max(0, beforeResident - entry.residentBytes)) : 0,
       floorTrimmed: row.floor !== null && keepFrom > row.floor,
       residentMB: mb(entry.residentBytes), pinnedMB: mb(entry.pinnedBytes), cacheKnown: entry.cacheStateKnown };
@@ -401,6 +419,7 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
         excluded: ['external snapshots and request arrays', 'non-event core/plugin state', 'V8 allocation and serialization peaks'],
         selected: plan.selected.size },
       underPressure: pressure, hydration: hydrationStats(), indexPool: pool.stats(),
+      persistenceEncoding: uninstallBounded ? { ...uninstallBounded.stats } : null,
       skippedTicks, elapsedMs: now() - started };
   }
   const runner = createSliceRunner({ budgetMs: cfg.sliceBudgetMs, maxSteps: 64, current,
@@ -433,6 +452,7 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     // Residual lazy events outlive the plugin. Retire the context-free seed adapter without
     // removing it; the next generation replaces it, just like the service-owned lazy reader.
     try { uninstallForkCompat?.(); } catch {}
+    try { uninstallBounded?.(); } catch {}
     if (sessions[KEY]?.token === token) delete sessions[KEY];
     pool.close();
     clearHydration();
@@ -445,11 +465,15 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     const timer = setInterval(() => { try { tick(); } catch (error) { record({ event: 'tick-error', error: String(error) }); } }, cfg.intervalMs);
     timer.unref?.(); stopTimer = () => clearInterval(timer);
   }
-  record({ event: 'loaded', name: 'local-session-reaper', config: cfg, compatibility: { legacyResolved: !!Session, forkCompatible: forkReady,
-    derivedCache: !!Session && !!residencyFor(Session.create('reaper-cache-capability'), Session)?.dropDerived }, logFile,
+  record({ event: 'loaded', name: 'local-session-reaper', config: cfg, compatibility: { legacyResolved: !!Session,
+    dataBacked, forkCompatible: forkReady, boundedPersistence: !!uninstallBounded,
+    derivedCache: verifyDerivedCacheSession(Session) }, logFile,
     forcedGc: false, governor: true, liveProtection: !!agents,
     ignoredConfigKeys: cfg.ignoredKeys ?? [] });
   if (cfg.ignoredKeys?.length) warn(`legacy/unknown configuration keys are ignored: ${cfg.ignoredKeys.join(', ')}; see upgrade notes`);
+  if (!forkReady || (persistence && !cfg.dryRun && !uninstallBounded)) {
+    warn('the installed data/persistence provider failed its compatibility probe; inspect compatibility in the loaded record');
+  }
   tick();
   return { stop, tick, runner, records, pool, flush: () => writer.flush() };
 }

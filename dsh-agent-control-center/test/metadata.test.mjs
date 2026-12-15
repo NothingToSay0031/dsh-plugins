@@ -3,21 +3,27 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MANAGED_PRESET_IDS } from '../preset-runtime.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const languageId = /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/u;
 
-test('root and subpath locales use separate language-only directories and exported resources', async () => {
+test('control center exposes only its own root metadata and resources', async () => {
   const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
   assert.equal(manifest.name, '@local/dsh-agent-control-center');
-  assert.equal(manifest.version, '0.6.0');
+  assert.equal(manifest.version, '0.8.0');
   const { default: yaml } = await import('../vendor/js-yaml.cjs');
   const patch = yaml.load(await readFile(path.join(root, 'cordis.patch.yml'), 'utf8'));
   assert.deepEqual(patch[0].insert.map(({ id, name }) => [id, name]), [
     ['agent-control-center', manifest.name],
-    ['subagent-list-policy', `${manifest.name}/list-policy`],
   ]);
-  for (const prefix of ['', 'list-policy/']) {
+  // The bundle disables the shipped rows without carrying a config copy, so
+  // removing the bundle makes the shipped definitions effective again.
+  assert.deepEqual(patch.slice(1).map(row => [row.id, row.disabled]), MANAGED_PRESET_IDS.map(id => [`preset-${id}`, true]));
+  for (const row of patch.slice(1)) assert.deepEqual(Object.keys(row).sort(), ['disabled', 'id']);
+  assert.equal(manifest.exports['./list-policy'], undefined);
+  assert.equal(manifest.exports['./list-policy/locale/*.json'], undefined);
+  for (const prefix of ['']) {
     const key = `./${prefix}locale/*.json`;
     const target = manifest.exports[key];
     assert.equal(target, key);

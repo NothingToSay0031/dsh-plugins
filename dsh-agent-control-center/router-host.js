@@ -20,24 +20,29 @@ export async function installRouter(ctx) {
     await service.saves;
     await domain.close();
   });
-  ctx.connection.fetch.register({
-    path: '/api/agent-control-center/routing', methods: ['POST'], requestBody: 'buffered',
-    async fetch(request) {
-      let body;
-      try { body = await request.json(); } catch { return new Response('Invalid JSON', { status: 400 }); }
-      const parsed = envelopeSchema.safeParse(body);
-      if (!parsed.success) return new Response('Invalid subagent settings request', { status: 400 });
-      const { rpcId, payload } = parsed.data;
-      let result;
-      try {
-        if (payload.method === 'snapshot') z.object({}).strict().parse(payload.args);
-        else await service.save(payload.args);
-        result = { ok: true, value: { settings: await service.snapshot(), ...await service.catalog() } };
-      } catch (error) {
-        result = { ok: false, error: { code: error.code ?? 'AGENT_CONTROL_CENTER_ROUTER_ERROR', message: error.message ?? String(error) } };
-      }
-      return Response.json({ type: 'server-response', rpcId, result }, { headers: { 'cache-control': 'no-store' } });
-    },
-  });
+  ctx.effect(() => {
+    const dispose = ctx.connection.fetch.register({
+      path: '/api/agent-control-center/routing', methods: ['POST'], requestBody: 'buffered',
+      async fetch(request) {
+        let body;
+        try { body = await request.json(); } catch { return new Response('Invalid JSON', { status: 400 }); }
+        const parsed = envelopeSchema.safeParse(body);
+        if (!parsed.success) return new Response('Invalid subagent settings request', { status: 400 });
+        const { rpcId, payload } = parsed.data;
+        let result;
+        try {
+          if (payload.method === 'snapshot') z.object({}).strict().parse(payload.args);
+          else await service.save(payload.args);
+          result = { ok: true, value: { settings: await service.snapshot(), ...await service.catalog() } };
+        } catch (error) {
+          result = { ok: false, error: { code: error.code ?? 'AGENT_CONTROL_CENTER_ROUTER_ERROR', message: error.message ?? String(error) } };
+        }
+        return Response.json({ type: 'server-response', rpcId, result }, { headers: { 'cache-control': 'no-store' } });
+      },
+    });
+    return () => {
+      try { void dispose?.(); } catch { /* the Host owns route teardown */ }
+    };
+  }, 'agent-control-center: routing route');
   return service;
 }

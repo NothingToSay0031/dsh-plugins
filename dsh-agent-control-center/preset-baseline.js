@@ -54,7 +54,9 @@ export function parseEntryListText(text) {
  * the plugin from reading its own previous output back as the baseline.
  *
  * @param ctx The plugin context.
- * @returns One `{ id, config }` entry per preset the Host declares.
+ * @returns One `{ id, rowId, disabled, config }` entry per preset the Host
+ *   declares. `disabled` is the effective Loader state, which lets the runtime
+ *   tell a row this bundle took over from one a user re-enabled.
  */
 export function readUpstreamPresets(ctx) {
   let editor;
@@ -76,7 +78,16 @@ export function readUpstreamPresets(ctx) {
     if (typeof entryId !== 'string' || !entryId.startsWith('preset-')) continue;
     const config = row.inherited;
     if (!config || typeof config !== 'object' || !Array.isArray(config.plugins)) continue;
-    presets.push({ id: entryId.slice('preset-'.length), config });
+    const id = typeof config.id === 'string' && config.id.trim()
+      ? config.id.trim()
+      : entryId.slice('preset-'.length);
+    let disabled = false;
+    try {
+      disabled = Boolean(row?.entry?.disabled);
+    } catch {
+      disabled = true;
+    }
+    presets.push({ id, rowId: entryId, disabled, config });
   }
   return presets;
 }

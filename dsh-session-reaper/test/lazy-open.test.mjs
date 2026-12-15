@@ -21,6 +21,7 @@ import {
 } from '../lazy.mjs';
 import { createLogIndexPool } from '../index-pool.mjs';
 import { installLazyOpen, sessionIdOfLogPath } from '../lazy-open.mjs';
+import { host, installed, restoreSession } from './installed-fixture.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'reaper-lazy-open-'));
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -200,7 +201,7 @@ test('a large complete log opens as frozen lazy views with the right meta and cu
 
   const buffer = fs.readFileSync(file);
   const stored = await backend.decodeStoredLog(file, SESSION_ID, buffer, 'rev-1', undefined);
-  assert.equal(stored.status, 'current');
+  assert.equal(stored.status, 'current', JSON.stringify(rows));
   assert.equal(stored.eventState, 'shared-frozen');
   assert.equal(stored.tornTruncateTo, undefined);
   assert.deepEqual(stored.recoveredTail, []);
@@ -453,42 +454,15 @@ test('a log with a duplicate seq is refused by the density guard and falls back'
 
 // ---- real-host integration (runs only where the host Session module is resolvable) ---------------
 
-test('real host: lazy views construct a Session and the vocabulary gate closes the unknown-type gap', async (t) => {
-  let Session;
-  let known;
-  try {
-    const mod = await import('@deepseek-ai/dsh-session');
-    Session = mod.Session;
-    known = mod.KNOWN_SESSION_EVENT_TYPES;
-  } catch {
-    // The test runner cannot resolve the host by bare specifier; an explicit host module anchor
-    // (e.g. run under Electron-as-node with DSH_HOST_ANCHOR pointing at a host lib file) lets the
-    // real-composition case execute instead of skipping.
-    const anchor = process.env.DSH_HOST_ANCHOR;
-    if (anchor) {
-      try {
-        const { createRequire } = await import('node:module');
-        const { pathToFileURL } = await import('node:url');
-        const resolved = createRequire(anchor).resolve('@deepseek-ai/dsh-session');
-        const mod = await import(pathToFileURL(resolved).href);
-        Session = mod.Session;
-        known = mod.KNOWN_SESSION_EVENT_TYPES;
-      } catch {
-        /* anchor did not resolve; skip below */
-      }
-    }
-    if (!Session) {
-      t.skip('host @deepseek-ai/dsh-session is not resolvable from the test runner');
-      return;
-    }
-  }
+test('real host: lazy views construct a Session and the vocabulary gate closes the unknown-type gap', installed, async () => {
+  const known = host('@deepseek-ai/dsh-session').KNOWN_SESSION_EVENT_TYPES;
   const dir = fs.mkdtempSync(path.join(tmp, 'real-'));
   const id = 'session-real-host';
   const header = { type: 'session', version: 4, id, createdAt: 1, isSeeded: false, delegationDepth: 0 };
   // Host-valid message shapes: an identified message with role, source and content array.
   const system = {
     type: 'system/message', seq: 0, time: 1, surfaceOp: 'append',
-    data: { message: { id: 'm0', role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: 'hi' }] } },
+    data: { turn: 0, step: 0, message: { id: 'm0', role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: 'hi' }] } },
   };
   const tools = Array.from({ length: 30 }, (_, i) => {
     const seq = i + 1;
@@ -505,12 +479,12 @@ test('real host: lazy views construct a Session and the vocabulary gate closes t
   assert.equal(stored.status, 'current');
   // The real constructor validates every envelope and folds the surface from the lazy views, then
   // appends its own resume `session/end-seed` marker (hence one more event than the seed).
-  const session = Session.fromRestore(id, stored.events, stored.meta, stored.inheritedEventCount, stored.eventState);
+  const session = restoreSession(id, stored.events, stored.meta, stored.inheritedEventCount, stored.eventState);
   assert.equal(session.seq, lines.length + 1);
   assert.equal(session.eventAt(1).type, 'tool/result');
   assert.equal(session.eventAt(lines.length).type, 'session/end-seed');
   // A foreign required type the host vocabulary does not know must be refused by the lazy guard,
-  // even though Session.fromRestore alone would not reject it.
+  // even though Session.fromData alone would not reject it.
   const foreign = writeLog(path.join(dir, 'foreign'), { id, header, lines: [...lines, { type: 'campaign/unknown', seq: lines.length, time: 1, data: {} }] });
   const foreignStored = await backend.decodeStoredLog(foreign, id, fs.readFileSync(foreign), 'r', undefined);
   assert.throws(() => foreignStored.events[lines.length].type, /unknown to this harness/);

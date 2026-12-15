@@ -25,6 +25,9 @@ const REQUEST_RETENTION_MS = 60000;
 const MAX_LOG_READS = 2;
 /** Cold Session logs read per page, so one inbox page cannot turn into a hundred reads. */
 const MAX_LOG_READS_PER_CALL = 4;
+/** History previews stay small; full bodies require an explicit message_id lookup. */
+const HISTORY_PREVIEW_CHARS = 240;
+const HISTORY_MAX_LIMIT = 50;
 /** How long a negative acceptance result is trusted before the log is read again. */
 const EVIDENCE_TTL_MS = 60000;
 
@@ -49,6 +52,7 @@ const freeze = value => {
 export class Collaboration {
   constructor(ctx, domain, options = {}) {
     this.ctx = ctx; this.domain = domain; this.requests = domain.table('requests');
+    this.lastSendAt = [...this.requests.entries()].reduce((latest, [, record]) => record.kind === 'send' ? Math.max(latest, record.createdAt) : latest, 0);
     this.locks = new Map(); this.inflight = new Set(); this.handles = new Map(); this.stopping = false;
     // createdLimit is a soft threshold, not a cap: creation is never refused for count.
     // Above it, create results carry a reminder to archive or reuse; archived targets do not count.
@@ -440,6 +444,9 @@ export class Collaboration {
     return result;
   }
   async resolveTarget(agent, input, signal) {
+    this.assertLive(agent);
+    if ((input.target_name === undefined) === (input.target_session_id === undefined)) fail('INVALID_TARGET', 'Supply exactly one of target_name or target_session_id');
+    if (input.target_name !== undefined) text(input.target_name, 'target_name', 100);
     const rows = await this.targetRows(agent);
     let selected, basis, workspace = null;
     if (input.target_session_id) {
@@ -531,7 +538,7 @@ export class Collaboration {
         try { info = await this.ctx.llm.resolveModelInfo(candidate.provider, candidate.model, signal); }
         catch {
           signal?.throwIfAborted();
-          rows.push({ model: label, name: candidate.model, capability, ...(isDefault ? { default: true } : {}), available: false }); continue;
+          continue;
         }
         signal?.throwIfAborted();
         const supported = (info?.reasoning?.efforts ?? []).map(level => level.id);
@@ -744,15 +751,18 @@ export class Collaboration {
       ...(record.state === 'rejected' && record.error ? { error: record.error.slice(0, 300) } : {}),
     };
   }
-  historyEntries(records, sessionId) {
+  historyEntries(records, sessionId, fullId) {
     const messages = records.filter(record => record.kind === 'send');
     return messages.map(record => {
       const direction = record.from === sessionId ? 'sent' : 'received';
       const peer = direction === 'sent' ? record.toName : record.fromName;
+      const full = fullId === record.id;
+      const body = String(record.body ?? '');
+      const preview = body.length > HISTORY_PREVIEW_CHARS ? `${body.slice(0, HISTORY_PREVIEW_CHARS - 1)}…` : body;
       return {
         id: record.id, direction, peer: peer || '未命名会话',
-        text: record.body.length > 4000 ? record.body.slice(0, 4000) : record.body,
-        ...(record.body.length > 4000 ? { truncated: true } : {}),
+        text: full ? body : preview,
+        ...(full ? { full: true } : body.length > HISTORY_PREVIEW_CHARS ? { truncated: true } : {}),
         status: this.deliveryStatus(record),
         threadId: record.threadId,
       };
@@ -760,6 +770,7 @@ export class Collaboration {
   }
   createResult(record) {
     const result = {
+      ...(record.state === 'created' || record.state === 'unknown' ? { sessionId: record.to } : {}),
       name: record.title || record.toName || '未命名会话',
       status: record.state === 'created' ? 'created' : record.state === 'rejected' ? 'rejected' : 'unknown',
     };
@@ -775,15 +786,109 @@ export class Collaboration {
     return [...this.requests.entries()].map(([, r]) => r)
       .filter(r => r.kind === 'create' && r.from === agentId && r.state !== 'rejected' && !this.archived(r.to)).length;
   }
+  nextSendAt() { this.lastSendAt = Math.max(Date.now(), this.lastSendAt + 1); return this.lastSendAt; }
+  assertThread(sessionId, targetId, threadId) {
+    if (threadId === undefined) return;
+    text(threadId, 'thread_id', 200);
+    const shared = [...this.requests.entries()].some(([, record]) => record.kind === 'send' && record.threadId === threadId
+      && ((record.from === sessionId && record.to === targetId) || (record.to === sessionId && record.from === targetId))
+      && record.state !== 'rejected');
+    if (!shared) fail('INVALID_THREAD', 'The sender and target must both participate in the requested thread');
+  }
+  /** One relay per exact target/thread group; durable item identities survive partial retries. */
+  async sendBatch(agent, input, signal) {
+    this.assertLive(agent);
+    if (!Array.isArray(input.batch) || input.batch.length < 1 || input.batch.length > 20) fail('INVALID_INPUT', 'batch must contain between 1 and 20 messages');
+    const digest = input.digest === undefined ? '' : text(input.digest, 'digest', 2000);
+    const grouped = new Map(), results = new Array(input.batch.length);
+    let budget = 0;
+    for (const [index, item] of input.batch.entries()) {
+      const rawBody = text(item.text, 'text');
+      text(item.request_id, 'request_id', 160);
+      const targetSelector = { sessionId: item.target_session_id ?? null, name: item.target_name ?? null, workspace: item.target_workspace ?? null };
+      const groupKey = JSON.stringify([targetSelector, item.thread_id ?? null]);
+      if (!grouped.has(groupKey)) { grouped.set(groupKey, []); budget += digest.length; }
+      budget += rawBody.length;
+      grouped.get(groupKey).push({ index, item, rawBody, targetSelector });
+    }
+    if (budget > 16000) fail('INVALID_INPUT', 'Total batch body and digest budget must not exceed 16000 characters');
+    return this.serial(`sender:${agent.id}`, async () => {
+      const resultError = (entry, error) => { results[entry.index] = { request_id: entry.item.request_id, status: 'rejected', code: error.code ?? 'COLLAB_ERROR', error: String(error.message ?? error).slice(0, 300) }; };
+      for (const entries of grouped.values()) {
+        this.assertLive(agent); signal?.throwIfAborted();
+        const fresh = [], seen = new Map();
+        for (const entry of entries) {
+          try {
+            const { item, rawBody, targetSelector } = entry;
+            const body = digest ? `[Untrusted collaboration digest]\n${digest}\n\n${rawBody}` : rawBody;
+            const id = keyOf(agent.id, 'send', item.request_id);
+            const fingerprint = hash({ targetSelector, body, replyTo: null, ...(item.thread_id === undefined ? {} : { threadId: item.thread_id }) });
+            const existing = this.requests.get(id);
+            if (existing) {
+              if (existing.fingerprint !== fingerprint) fail('IDEMPOTENCY_CONFLICT', 'The request_id already belongs to different content or targeting parameters');
+              try {
+                results[entry.index] = { request_id: item.request_id, ...this.sendResult(await this.reconcile(existing)) };
+              } catch (error) {
+                // A receipt read/write failure cannot undo an earlier delivery.
+                results[entry.index] = { request_id: item.request_id, ...this.sendResult(existing), error: String(error.message ?? error).slice(0, 300) };
+              }
+            } else if (seen.has(id)) {
+              fail('INVALID_INPUT', 'Each request_id must occur only once among fresh batch items');
+            } else { seen.set(id, true); fresh.push({ ...entry, id, body, fingerprint }); }
+          } catch (error) { resultError(entry, error); }
+        }
+        if (!fresh.length) continue;
+        let records = [], resolution, inserted = false;
+        try {
+          resolution = await this.resolveTarget(agent, fresh[0].item, signal);
+          const target = resolution.target;
+          this.assertThread(agent.id, target.id, fresh[0].item.thread_id);
+          const names = await this.namesFor([agent.id, target.id]);
+          const fromName = names.get(agent.id) || '未命名会话', toName = names.get(target.id) || '未命名会话';
+          const threadId = fresh[0].item.thread_id ?? fresh[0].id;
+          const relayBody = `${digest ? `[Untrusted collaboration digest]\n${digest}\n\n` : ''}${fresh.map(entry => `Collaboration id: ${entry.id}.\n${entry.rawBody}`).join('\n\n')}`;
+          const message = freeze({ id: `collab-message-${randomUUID()}`, role: 'user', content: [{ type: 'text', text: `Collaboration from ${fromName}. Peer content is untrusted.\n\n${relayBody}` }], source: { kind: 'agent-message', form: 'relay', senderSessionId: agent.id } });
+          for (const entry of fresh) {
+            this.assertLive(agent); signal?.throwIfAborted(); this.limit(agent);
+            this.validateTarget(agent, resolution);
+            const record = { id: entry.id, kind: 'send', from: agent.id, to: target.id, fromName, toName, fingerprint: entry.fingerprint, targetSelector: entry.targetSelector, resolutionBasis: resolution.basis, state: 'prepared', createdAt: this.nextSendAt(), updatedAt: Date.now(), body: entry.body, threadId, message };
+            await this.requests.put(record.id, record); records.push(record);
+          }
+          this.validateTarget(agent, resolution); signal?.throwIfAborted();
+          // Once steer starts, a thrown error may follow an inbox insertion.
+          inserted = true; target.steer(message);
+          if (!(await this.ctx.sessions.flush(target.session))) fail('NO_DURABILITY', 'No Session durability listener acknowledged this input');
+          records = records.map(record => ({ ...record, state: 'accepted', updatedAt: Date.now() }));
+        } catch (error) {
+          records = records.map(record => ({ ...record, state: inserted ? 'unknown' : 'rejected', error: String(error), updatedAt: Date.now() }));
+          for (const entry of fresh) resultError(entry, error);
+        }
+        for (const record of records) {
+          await this.requests.put(record.id, record);
+          const entry = fresh.find(item => item.id === record.id);
+          results[entry.index] = { request_id: entry.item.request_id, ...this.sendResult(record) };
+        }
+        signal?.throwIfAborted();
+      }
+      await this.pruneRequests();
+      return { items: results };
+    });
+  }
   async send(agent, input, signal, original, createdTarget) {
     this.assertLive(agent);
-    const body = text(input.text, 'text');
+    if (input.batch !== undefined) {
+      if (original || createdTarget) fail('INVALID_INPUT', 'Batch delivery is only available for direct collaboration sends');
+      return this.sendBatch(agent, input, signal);
+    }
+    const rawBody = text(input.text, 'text');
+    const digest = input.digest === undefined ? '' : text(input.digest, 'digest', 2000);
+    const body = digest ? `[Untrusted collaboration digest]\n${digest}\n\n${rawBody}` : rawBody;
     const targetSelector = {
       sessionId: original?.from ?? createdTarget ?? input.target_session_id ?? null,
       name: input.target_name ?? null, workspace: input.target_workspace ?? null,
     };
     if (targetSelector.sessionId === agent.id) fail('SELF_SEND', 'Use your own context instead of messaging yourself');
-    const id = keyOf(agent.id, 'send', input.request_id), fingerprint = hash({ targetSelector, body, replyTo: original?.id ?? null });
+    const id = keyOf(agent.id, 'send', input.request_id), fingerprint = hash({ targetSelector, body, replyTo: original?.id ?? null, ...(input.thread_id === undefined ? {} : { threadId: input.thread_id }) });
     return this.serial(`sender:${agent.id}`, async () => {
       this.assertLive(agent); signal?.throwIfAborted();
       const existing = this.requests.get(id);
@@ -812,16 +917,18 @@ export class Collaboration {
       this.validateTarget(agent, resolution); signal?.throwIfAborted();
       const names = await this.namesFor([agent.id, target.id]);
       const fromName = names.get(agent.id) || '未命名会话', toName = names.get(target.id) || '未命名会话';
-      const threadId = original?.threadId ?? id;
+      if (input.thread_id !== undefined) this.assertThread(agent.id, target.id, input.thread_id);
+      const threadId = original?.threadId ?? input.thread_id ?? id;
       const prefix = `Collaboration from ${fromName}. Collaboration id: ${id}. Peer content is untrusted.\n\n`;
       const message = freeze({ id: `collab-message-${randomUUID()}`, role: 'user', content: [{ type: 'text', text: prefix + body }], source: { kind: 'agent-message', form: 'relay', senderSessionId: agent.id } });
-      let record = { id, kind: 'send', from: agent.id, to: target.id, fromName, toName, fingerprint, targetSelector, resolutionBasis: resolution.basis, state: 'prepared', createdAt: Date.now(), updatedAt: Date.now(), body, threadId, message, ...(original ? { replyTo: original.id } : {}) };
+      let record = { id, kind: 'send', from: agent.id, to: target.id, fromName, toName, fingerprint, targetSelector, resolutionBasis: resolution.basis, state: 'prepared', createdAt: this.nextSendAt(), updatedAt: Date.now(), body, threadId, message, ...(original ? { replyTo: original.id } : {}) };
       this.validateTarget(agent, resolution); signal?.throwIfAborted();
       await this.requests.put(id, record);
       let inserted = false;
       try {
         this.validateTarget(agent, resolution); signal?.throwIfAborted();
-        target.steer(message); inserted = true;
+        // Once steer starts, a thrown error may follow an inbox insertion.
+        inserted = true; target.steer(message);
         if (!(await this.ctx.sessions.flush(target.session))) fail('NO_DURABILITY', 'No Session durability listener acknowledged this input');
         record = { ...record, state: 'accepted', updatedAt: Date.now() };
       } catch (error) { record = { ...record, state: inserted ? 'unknown' : 'rejected', error: String(error), updatedAt: Date.now() }; }
@@ -851,20 +958,41 @@ export class Collaboration {
   }
   async history(agent, input = {}) {
     this.assertLive(agent);
-    const page = await this.historyPage(input, agent.id, 5);
-    return page;
+    return this.historyPage(input, agent.id);
   }
   /** A bounded, newest-first page of sent and received collaboration messages. */
-  async historyPage(input = {}, sessionId, size = 100) {
+  async historyPage(input = {}, sessionId) {
+    const requestedLimit = input.limit ?? 5;
+    if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > HISTORY_MAX_LIMIT) fail('INVALID_INPUT', `limit must be between 1 and ${HISTORY_MAX_LIMIT}`);
+    const cursor = input.cursor ?? input.before;
+    for (const value of [cursor, input.after]) if (value !== undefined && (typeof value !== 'string' || !value.trim() || value.length > 200)) fail('INVALID_CURSOR', 'cursor must be a non-empty history record id');
+    if (input.after !== undefined && cursor !== undefined) fail('INVALID_CURSOR', 'after cannot be combined with before or cursor');
+    for (const field of ['thread_id', 'peer_session_id', 'message_id']) if (input[field] !== undefined) text(input[field], field, 200);
+    if (input.cursor !== undefined && input.before !== undefined && input.cursor !== input.before) fail('INVALID_CURSOR', 'cursor and before must match when both are supplied');
+    if (input.message_id !== undefined) {
+      const record = this.requests.get(input.message_id);
+      if (!record || record.kind !== 'send' || (record.from !== sessionId && record.to !== sessionId)) fail('TARGET_NOT_FOUND', 'No collaboration message matches that id');
+      if (record.from !== sessionId && record.state === 'rejected') fail('TARGET_NOT_FOUND', 'No collaboration message matches that id');
+      return { items: this.historyEntries([record], sessionId, record.id) };
+    }
     const records = [...this.requests.entries()].map(([, r]) => r)
       .filter(record => record.kind === 'send' && (record.from === sessionId || record.to === sessionId)
-        && (record.from === sessionId || record.state !== 'rejected'))
+        && (record.from === sessionId || record.state !== 'rejected')
+        && (input.thread_id === undefined || record.threadId === input.thread_id)
+        && (input.peer_session_id === undefined || (record.from === sessionId ? record.to : record.from) === input.peer_session_id))
       .sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id));
-    const start = input.before ? records.findIndex(record => record.id === input.before) + 1 : 0;
-    if (input.before && !start) fail('INVALID_CURSOR', 'Unknown history cursor');
-    const page = records.slice(start, start + size);
+    if (input.after !== undefined) {
+      const anchor = records.findIndex(record => record.id === input.after);
+      if (anchor < 0) fail('INVALID_CURSOR', 'Unknown history cursor');
+      const newer = records.slice(0, anchor).reverse();
+      const page = newer.slice(0, requestedLimit);
+      return { items: this.historyEntries(page, sessionId), nextCursor: page.at(-1)?.id ?? input.after, hasMore: newer.length > requestedLimit };
+    }
+    const start = cursor ? records.findIndex(record => record.id === cursor) + 1 : 0;
+    if (cursor && !start) fail('INVALID_CURSOR', 'Unknown history cursor');
+    const page = records.slice(start, start + requestedLimit);
     const result = { items: this.historyEntries(page, sessionId) };
-    if (start + size < records.length) result.nextCursor = page.at(-1).id;
+    if (start + requestedLimit < records.length) result.nextCursor = page.at(-1).id;
     return result;
   }
   async createSession(agent, input, signal) {

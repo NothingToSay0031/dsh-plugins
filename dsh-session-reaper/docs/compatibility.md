@@ -1,4 +1,4 @@
-# 0.10 升级兼容与安全边界
+# 0.11 升级兼容与安全边界
 
 ## 运行时能力
 
@@ -6,13 +6,19 @@
 
 替换检查日志和事件身份；派生缓存额外检查精确 Session／SurfaceManager／state 原型、own writable 数据槽，并测试普通追加、替换压缩、batch、pending projection。只有通过时才提供 `dropDerived` / `cacheInfo`。drop 仅写 `derived=[]`、`derivedNodes=0`，保留 projectedMessages、surface、toolHistory、旧快照。
 
+DSH 0.3 的运行时 `Session` 从 `@deepseek-ai/dsh-session-store` 解析，以 `Session.fromData` 构造。权威事件位于 `SessionData.events`，surface 仍有独立 `Session.log` 数组：提交前同时核对两边原对象和可写槽，双写并清 `data.eventsSnapshot`；保留已返回的冻结快照、State Map、数据绑定服务和所有权。未知数据类／自有方法覆写拒绝适配。
+
+JSONL 后端还有 decoded-log handoff memo 与写句柄的 primed 前缀。回收前逐项核对具体实例、方法、所有权和物理 revision，只释放与已落盘当前文件完全一致、没有 torn/recovered 修复的前缀；否则返回 `persistence-retained`，不虚报回收。句柄 cursor、修复数据、锁及当前 writer 身份不变。
+
 `cacheInfo` 只提供数字和惰性 seq 迭代器；不读 payload。分片间 cache generation／数量变化使估算回退 unknown。未知实现明确报告，不能清空类似字段冒充成功。
 
 ## 分叉与卸载
 
-当前安装的严格种子快照会拒绝带 accessor／元数据的懒事件。本版只包具体 SessionStore 实例的 `prepare`：`fork → create → prepare` 路径与精确类身份通过无写入探测后，仅将普通种子中的已识别懒事件物化，再委托原方法一次。`eventState: detached/shared-frozen` 的恢复借用路径和非懒种子不变；未知覆写／Proxy／形状不匹配拒绝安装并停止新增懒化。
+严格种子快照会拒绝带非枚举读取元数据的懒事件。本版只包具体 `PersistedSessionDataService` 实例的 `createData`，提供原可枚举字段的临时信封，交原校验器逐事件复制并冻结；不提前复制完整 seed。基类 `create` 的服务过期检查先于此 hook，恢复／只读操作不变；未知覆写／Proxy／形状不匹配拒绝安装并停止新增懒化。旧 `SessionStore.prepare(id, options)` 兼容模块只供旧契约识别，现代 Store 不会误匹配。
 
-残留懒事件在插件停止后仍可能被 fork，所以最小的无 Context 种子适配器随 store 存活，不随回收器卸载。重装在同一实例上事务性换代；失败恢复旧描述符，无包装层堆叠。残留读取使用独立有界索引表，操作结束关闭 fd 与瞬时 I/O 缓冲；至多一张受字节预算约束的解码帧可保持温热，避免分叉对同一帧重复解压。测试涵盖正常 fork、停止后 fork、失败升级和旧卸载不覆盖新实现。
+残留懒事件在插件停止后仍可能被 fork，所以最小的无载荷缓存种子适配器随数据服务存活，不随回收器卸载。重装在同一实例上替换，无包装层堆叠。残留读取使用独立有界索引表，操作结束关闭 fd 与瞬时 I/O 缓冲；至多一张受字节预算约束的解码帧可保持温热，避免分叉对同一帧重复解压。测试涵盖正常 fork、停止后 fork、服务过期拒绝和旧卸载不覆盖新实现。
+
+有界持久化只替换已验证 JSONL 实例的两个 encoder，原文件写入事务接受逐块 AsyncIterable。普通块上限 1 MiB；单条大事件独立保留并记录，绝不截断。完整 seed 仍在原子发布之前写完，原始文件格式、继承切点、句柄所有权、提前取消、失败回滚和关闭语义保持。卸载恢复原编码函数。
 
 ## 数据与引用
 
@@ -26,4 +32,4 @@
 
 源码链接本身不等于热重载。当前 Desktop Host 配置 `hmr.root:[]`，修改文件不自动监听；正式安装／profile recomposition 后以 Plugin Manager application 状态和 loaded 日志的 version 为准。开发时不能靠停用线上回收器来保护半成品。
 
-本版针对 Desktop 2.0.24-next、DSH 0.2.2-rc.5、Electron 44.7.0 的测试在独立进程运行；未来版本仍须通过行为门控。安装和生产验证结果见交付报告，不能根据工作区版本号推断已上线。
+本版最低声明 `^0.3.0-rc.2`，实际针对 Desktop 2.0.28-next、DSH 0.3.0-rc.2、Electron 44.11.5 / Node 24.22.3 在独立进程运行测试；未来版本仍须通过行为门控。安装和生产验证结果见交付报告，不能根据工作区版本号推断已上线。

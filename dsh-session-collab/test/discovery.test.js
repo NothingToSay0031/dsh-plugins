@@ -69,8 +69,8 @@ test('Session records remain discoverable when live without a locally registered
 test('discovery pagination validation and advertised schema agree', async () => {
   const f = fixture();
   const schema = toolSchemas.find(tool => tool.name === 'collab_discover').parameters;
-  assert.equal(schema.properties.limit.maximum, 100);
-  assert.equal(schema.properties.offset.minimum, 0);
+  assert.equal(schema.properties.limit.maximum, undefined);
+  assert.equal(schema.properties.offset.minimum, undefined);
   assert.equal(Object.hasOwn(schema.properties, 'include_blank'), false);
   assert.equal(inputs.collab_discover.safeParse({ include_blank: true }).success, true, 'the old flag stays accepted but is not advertised');
   for (const args of [{ limit: 0 }, { limit: 101 }, { limit: 1.5 }, { offset: -1 }, { offset: 0.5 }, { offset: Number.MAX_SAFE_INTEGER + 1 }]) {

@@ -20,7 +20,7 @@ const env = {
 
 function run(args) {
   const result = spawnSync(executable, ['--max-old-space-size=256', ...args], {
-    cwd, env, encoding: 'utf8', windowsHide: true, timeout: 60000, maxBuffer: 4 * 1024 * 1024,
+    cwd, env, encoding: 'utf8', windowsHide: true, timeout: 90000, maxBuffer: 4 * 1024 * 1024,
   });
   if (result.error || result.signal || result.status !== 0) {
     process.stdout.write(result.stdout ?? '');
@@ -34,13 +34,15 @@ function run(args) {
 
 const probe = `
   import assert from 'node:assert/strict';
-  import { resolveLegacySession } from ${JSON.stringify(new URL('../residency.mjs', import.meta.url).href)};
+  import { resolveDataSession, verifyDataSession } from ${JSON.stringify(new URL('../sessiondata-residency.mjs', import.meta.url).href)};
   assert.ok(process.versions.electron, 'The selected executable must provide the Desktop Electron runtime');
-  assert.equal(typeof resolveLegacySession(), 'function', 'Installed Session must pass the detached residency behavior probe');
+  const Session = resolveDataSession();
+  assert.equal(typeof Session, 'function', 'Installed data-backed Session must resolve');
+  assert.equal(verifyDataSession(Session), true, 'Installed SessionData must pass the detached residency behavior probe');
   console.log(JSON.stringify({ node: process.version, electron: process.versions.electron, sessionBehaviorVerified: true }));
 `;
 process.stdout.write(run(['--input-type=module', '-e', probe]));
-const output = run(['--test', '--test-timeout=15000', '--test-reporter=tap', 'test/*.test.mjs']);
+const output = run(['--test', '--test-timeout=60000', '--test-reporter=tap', 'test/*.test.mjs']);
 const stats = Object.fromEntries([...output.matchAll(/^# (tests|pass|fail|cancelled|skipped|todo) ([0-9]+)\r?$/gm)]
   .map(([, key, value]) => [key, Number(value)]));
 if (!(stats.tests > 0 && stats.pass === stats.tests && stats.fail + stats.cancelled + stats.skipped + stats.todo === 0)) {

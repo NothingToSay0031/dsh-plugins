@@ -5,16 +5,10 @@
 // the first time anything touches it. Consumers therefore observe byte-identical data while the
 // bytes are absent from the heap.
 //
-// Frames: the log is a sequence of independent zstd frames. `zstdDecompressSync(raw, { info: true })`
-// reports how many input bytes a frame consumed (`engine.bytesWritten`), which is the only reliable
-// way to walk them — scanning for the zstd magic splits frames that merely contain those bytes and
-// silently drops events, which made an early version hydrate a neighbouring event.
-//
-// A decode does not always stop after one frame: given two small concatenated frames it returned both
-// and reported their combined length (measured: 329 + 68 bytes of input, 262,208 characters out,
-// bytesWritten 397), while two 18-byte frames yielded only the first. Both outcomes are harmless here
-// because a record only ever spans whole frames — `consumed` always lands on a frame boundary — so the
-// table is coarser in that case, never wrong, and `framePayloads` decodes the same range the same way.
+// Frames: the log is a sequence of independent zstd frames. Walk the standard frame/block lengths
+// BEFORE decoding: newer Node/Zstd decodes every concatenated frame in its input, so bytesWritten is
+// no longer a one-frame boundary and a read window can expand into an unbounded plaintext batch.
+// Never search payloads for magic bytes: those bytes may also occur inside a valid frame.
 //
 // Indexing must not stall the Host. A full pass over the largest session here (221 MB, 136,882
 // frames) costs ~5 s and holds ~220 MB, and it used to run synchronously inside the tick for every
@@ -73,6 +67,47 @@ const END_SEED_HEAD = /^\{"type":"session\/end-seed","seq":(\d+),/u;
 // Returned by `decodeAt` when the bytes at an offset are not the start of a frame at all, as opposed
 // to a frame that is only partly written. Distinct from `null`, which means "wait for more bytes".
 const GARBAGE = Symbol('not a frame start');
+
+/** Exact end of one Zstd/skippable frame, 0 for an incomplete prefix, -1 for invalid structure. */
+export function zstdFrameEnd(buffer, start = 0) {
+  if (buffer.length - start < 4) return 0;
+  const magic = buffer.readUInt32LE(start);
+  if ((magic & 0xfffffff0) === 0x184d2a50) {
+    if (buffer.length - start < 8) return 0;
+    const end = start + 8 + buffer.readUInt32LE(start + 4);
+    return end <= buffer.length ? end : 0;
+  }
+  if (magic !== 0xfd2fb528) return -1;
+  let offset = start + 4;
+  if (offset === buffer.length) return 0;
+  const descriptor = buffer[offset++];
+  if ((descriptor & 0x18) !== 0) return -1;
+  const contentSizeFlag = descriptor >>> 6;
+  const singleSegment = (descriptor & 0x20) !== 0;
+  const dictionaryFlag = descriptor & 3;
+  const dictionaryBytes = dictionaryFlag === 3 ? 4 : dictionaryFlag;
+  const contentSizeBytes = contentSizeFlag === 0 ? (singleSegment ? 1 : 0) : 1 << contentSizeFlag;
+  const headerBytes = (singleSegment ? 0 : 1) + dictionaryBytes + contentSizeBytes;
+  if (buffer.length - offset < headerBytes) return 0;
+  offset += headerBytes;
+  for (;;) {
+    if (buffer.length - offset < 3) return 0;
+    const block = buffer.readUIntLE(offset, 3);
+    offset += 3;
+    const type = (block >>> 1) & 3;
+    const bytes = block >>> 3;
+    if (type === 3 || bytes > 128 * 1024) return -1;
+    const payloadBytes = type === 1 ? 1 : bytes;
+    if (buffer.length - offset < payloadBytes) return 0;
+    offset += payloadBytes;
+    if ((block & 1) !== 0) break;
+  }
+  if ((descriptor & 4) !== 0) {
+    if (buffer.length - offset < 4) return 0;
+    offset += 4;
+  }
+  return offset;
+}
 
 /** FNV-1a over the first bytes of the log: the session id and the first event are inside it. */
 function fingerprint(buffer) {
@@ -152,8 +187,10 @@ export function createLogIndex(file, options = {}) {
   function startsNewFrame(pos) {
     const offset = pos - windowStart;
     if (offset < 0 || offset >= window.length) return null;
+    const end = zstdFrameEnd(window, offset);
+    if (end <= 0) return false;
     try {
-      zlib.zstdDecompressSync(window.subarray(offset));
+      zlib.zstdDecompressSync(window.subarray(offset, end));
       return true;
     } catch {
       return false;
@@ -163,53 +200,37 @@ export function createLogIndex(file, options = {}) {
   /**
    * Decode the frame at `pos`; null at end of file, or when this frame is not fully on disk yet.
    *
-   * Telling those two apart is the whole point. A frame that is only partly present decodes without
-   * any error: zstd returns the plaintext it could produce and reports the input it consumed
-   * (measured on a 400,959-byte frame cut at 128 KB: 131,072 characters, bytesWritten 131,072). It
-   * looks exactly like a complete frame — one 48 MB log here decodes its second frame into 30 MB of
-   * text after consuming precisely the 4 MB it was given. So the boundary has to be proven:
-   *
-   *   * the decoder stopped before the end of the bytes it was given — it saw a whole frame; or
-   *   * it consumed everything it was given, and the bytes right after decode as a frame of their
-   *     own — that is the boundary; or
-   *   * it consumed everything and there is nothing after — the file ends here, and the frame is
-   *     complete only if it ends on a line boundary, because every line the Host writes does.
-   *
-   * Without this a torn frame was recorded as a frame holding no events, `scannedTo` stopped at its
-   * start, every later event became unreachable and unreapable, and the bogus table was cached and
-   * re-adopted by the next Host start.
+   * Parse the last-block bit, block payload sizes and optional checksum before asking the decoder.
+   * This handles both tolerant old decoders and strict new ones without accepting a torn prefix or
+   * letting a decoder merge the rest of the read window into one huge index entry.
    */
   function decodeAt(pos, size) {
-    let allThrew = true;
     for (let attempt = 0; attempt < 10; attempt += 1) {
       if (window === null || pos < windowStart || pos >= windowStart + window.length) {
         if (fill(pos, 0) === 0) return null;
       }
       const available = windowStart + window.length - pos;
-      let out = null;
-      try {
-        out = zlib.zstdDecompressSync(window.subarray(pos - windowStart), { info: true });
-      } catch {
-        out = null; // the frame crosses the window, or is larger than it: read more and retry
-      }
-      if (out !== null) {
-        allThrew = false;
-        const consumed = out.engine.bytesWritten;
-        if (!consumed) return null;
-        const end = pos + consumed;
-        const atEnd = end >= size;
-        // A trailing 0x0a cannot be a UTF-8 continuation byte, so this is the text ending in "\n".
-        const endsOnLine = out.buffer.length > 0 && out.buffer[out.buffer.length - 1] === 0x0a;
-        if (consumed < available || (atEnd ? endsOnLine : startsNewFrame(end) === true)) {
-          return { end, text: out.buffer.toString('utf8') };
+      const offset = pos - windowStart;
+      const frameEnd = zstdFrameEnd(window, offset);
+      if (frameEnd < 0) return GARBAGE;
+      if (frameEnd > 0) {
+        let out;
+        try {
+          out = zlib.zstdDecompressSync(window.subarray(offset, frameEnd));
+        } catch {
+          return GARBAGE; // structurally complete but corrupt: never index a decoder's partial output
         }
+        const end = windowStart + frameEnd;
+        // A trailing 0x0a cannot be a UTF-8 continuation byte, so this is the text ending in "\n".
+        const endsOnLine = out.length > 0 && out[out.length - 1] === 0x0a;
+        // Preserve the conservative EOF rule for empty/non-line tails and existing v3 cache saves.
+        if (end === size && !endsOnLine) return null;
+        return { end, text: out.toString('utf8') };
       }
       // This frame needs more input. Give up when the window already reaches end of file, or when the
       // frame would have to be implausibly wide: either way the tail is only partly written.
       if (pos + available >= size) {
-        // Every decode of the whole rest of the file threw: these bytes cannot begin a frame at all,
-        // so whatever produced this offset was wrong rather than early. A torn frame never throws.
-        return allThrew ? GARBAGE : null;
+        return null;
       }
       const want = Math.min(size - pos, Math.max(baseWindow, available * 2), MAX_FRAME_WINDOW);
       if (want <= available) return null;

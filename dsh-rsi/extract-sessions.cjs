@@ -84,6 +84,24 @@ function selection(db, scope, excluded, since, until, incremental) {
   return rows.filter(row => !excluded.has(row.session_id));
 }
 
+function buildDecisionHistory(db, run, manifest) {
+  const decisions = db.prepare("SELECT id,since,until,dir,report,decision FROM runs WHERE scope=? AND status='committed' ORDER BY until,id").all(run.scope);
+  const lines = ['# Committed review and decision history', '',
+    'All previously committed reviews and coordinator decisions for this scope, oldest first. During the one-time history migration, inspect each pair and disposition every prior recommendation/adopted lesson: applied with evidence, still active/unverified, superseded/rejected, no longer applicable, or unable to assess. Carry forward only active or unresolved lessons in the latest decision register. Later rounds review that complete register and trace its sources here, rather than rereading all historical reports.', '',
+    '| Run | Window | Review (recommendations/evidence) | Coordinator decision |', '|---|---|---|---|'];
+  const history = decisions.map(item => {
+    const reviewFile = item.report || path.join(item.dir, 'review.md');
+    const decisionFile = item.decision || path.join(item.dir, 'decision.md');
+    const reviewRelative = path.relative(run.dir, reviewFile).split(path.sep).join('/');
+    const decisionRelative = path.relative(run.dir, decisionFile).split(path.sep).join('/');
+    lines.push(`| ${item.id} | [${iso(item.since)}, ${iso(item.until)}) | [Read review](<${reviewRelative}>) | [Read decision](<${decisionRelative}>) |`);
+    return { runId: item.id, since: iso(item.since), until: iso(item.until), review: reviewRelative, decision: decisionRelative };
+  });
+  if (!history.length) lines.push('| — | — | — | No prior committed review/decision |');
+  manifest.decisionHistory = history;
+  return lines.join('\n') + '\n';
+}
+
 function persistRun(db, run, rows, manifest) {
   const messages = [], suppressed = {};
   for (const row of rows) {
@@ -97,12 +115,14 @@ function persistRun(db, run, rows, manifest) {
   manifest.lateMessages = messages.filter(row => row.late).length;
   const previous = db.prepare("SELECT decision FROM runs WHERE scope=? AND status='committed' ORDER BY until DESC LIMIT 1").get(run.scope);
   manifest.previousDecision = previous?.decision || null;
+  const historyContent = buildDecisionHistory(db, run, manifest);
   const rendered = renderMessages(messages);
   manifest.sessions = rendered.sessions.map(session => ({ id: session.sessionId, messages: session.count, file: `messages/${session.fileName}` }));
   const transcriptRoot = path.join(run.dir, 'messages');
   fs.mkdirSync(transcriptRoot, { recursive: true });
   for (const session of rendered.sessions) atomicWrite(path.join(transcriptRoot, session.fileName), session.content + '\n');
-  const header = `# Messages index\n\nRun: ${run.id}\nWindow: [${iso(run.since)}, ${iso(run.until)})\n${previous?.decision ? `Previous decision: [read](<${previous.decision.split(path.sep).join('/')}>)\n` : ''}${manifest.lateMessages ? `Late arrivals: ${manifest.lateMessages}\n` : ''}\n`;
+  const header = `# Messages index\n\nRun: ${run.id}\nWindow: [${iso(run.since)}, ${iso(run.until)})\n${previous?.decision ? `Previous decision: [read](<${previous.decision.split(path.sep).join('/')}>)\n` : ''}Decision history: [all prior committed reviews and decisions](<decision-history.md>)\n${manifest.lateMessages ? `Late arrivals: ${manifest.lateMessages}\n` : ''}\n`;
+  atomicWrite(path.join(run.dir, 'decision-history.md'), historyContent);
   atomicWrite(path.join(run.dir, 'messages.md'), header + rendered.index + '\n');
   saveJson(path.join(run.dir, 'manifest.json'), manifest);
   const put = db.prepare('INSERT INTO run_events(run_id,session_id,seq) VALUES(?,?,?)');
@@ -227,11 +247,16 @@ function main(argv = process.argv.slice(2)) {
         if (pending.length) problems.push('Pending review remains');
         for (const run of db.prepare("SELECT * FROM runs WHERE scope=? AND status='committed'").all(scope)) {
           if (!JSON.parse(run.manifest || 'null')?.complete) problems.push(`${run.id}: incomplete manifest`);
+          const runManifest = JSON.parse(run.manifest || 'null');
           for (const name of ['messages.md', 'review.md', 'decision.md', 'discussion.json']) {
             try { if (!fs.readFileSync(path.join(run.dir, name), 'utf8').trim()) throw new Error('empty'); }
             catch { problems.push(`${run.id}: missing/empty ${name}`); }
           }
-          const sessionFiles = JSON.parse(run.manifest || 'null')?.sessions || [];
+          if (Array.isArray(runManifest?.decisionHistory)) {
+            try { if (!fs.readFileSync(path.join(run.dir, 'decision-history.md'), 'utf8').trim()) throw new Error('empty'); }
+            catch { problems.push(`${run.id}: missing/empty decision-history.md`); }
+          }
+          const sessionFiles = runManifest?.sessions || [];
           for (const session of sessionFiles) {
             try { if (!fs.readFileSync(path.join(run.dir, session.file), 'utf8').trim()) throw new Error('empty'); }
             catch { problems.push(`${run.id}: missing/empty ${session.file}`); }

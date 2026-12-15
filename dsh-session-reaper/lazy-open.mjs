@@ -24,12 +24,13 @@ import zlib from 'node:zlib';
 import { getHeapStatistics } from 'node:v8';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { lazyOpenEvent } from './lazy.mjs';
+import { lazyOpenEvent, zstdFrameEnd } from './lazy.mjs';
 
 /** The format generation this plugin's envelope assumptions are verified against. */
 const SESSION_FORMAT_VERSION = 4;
-/** The header line sits at the start of the first frame; a partial frame decode still yields it. */
-const HEADER_READ_BYTES = 1024 * 1024;
+/** Current headers own one small frame; older logs may put events in that first frame too. */
+const HEADER_READ_BYTES = 64 * 1024;
+const MAX_HEADER_FRAME_BYTES = 64 * 1024 * 1024;
 /** One wrapper per backend across reloads: each install replaces the previous, and every wrapper
  * falls back to the TRUE original, so a superseded instance's dispose cannot clobber a newer one. */
 const SLOT = Symbol.for('dsh-session-reaper.lazy-open');
@@ -124,21 +125,32 @@ function metaFromHeaderLine(line) {
 /** Decompress the head of the log and return its first line (the session header). */
 function readHeaderLine(file) {
   const fd = fs.openSync(file, 'r');
-  let head;
   try {
     const size = fs.fstatSync(fd).size;
-    const want = Math.min(HEADER_READ_BYTES, size);
-    const buffer = Buffer.allocUnsafe(want);
-    const read = fs.readSync(fd, buffer, 0, want, 0);
-    head = buffer.subarray(0, read);
+    let start = 0;
+    let want = HEADER_READ_BYTES;
+    for (;;) {
+      const length = Math.min(want, size - start);
+      if (length <= 0) throw new Error('missing complete session header frame');
+      const buffer = Buffer.allocUnsafe(length);
+      const read = fs.readSync(fd, buffer, 0, length, start);
+      const head = buffer.subarray(0, read);
+      const end = zstdFrameEnd(head);
+      if (end < 0) throw new Error('invalid session header frame');
+      if (end > 0) {
+        // A Zstd 1.6 decoder consumes every concatenated frame. Supply only the proven first frame,
+        // never a 1 MiB prefix that also contains the beginning of a later (and possibly huge) frame.
+        const text = zlib.zstdDecompressSync(head.subarray(0, end)).toString('utf8');
+        if (text.length === 0) { start += end; want = HEADER_READ_BYTES; continue; }
+        const newline = text.indexOf('\n');
+        return JSON.parse(newline < 0 ? text : text.slice(0, newline));
+      }
+      if (start + read >= size || want >= MAX_HEADER_FRAME_BYTES) throw new Error('incomplete session header frame');
+      want = Math.min(MAX_HEADER_FRAME_BYTES, want * 2);
+    }
   } finally {
     fs.closeSync(fd);
   }
-  // A truncated frame decodes to the plaintext it could produce; the header is the first line, so
-  // even a first frame wider than the read window yields it.
-  const text = zlib.zstdDecompressSync(head).toString('utf8');
-  const newline = text.indexOf('\n');
-  return JSON.parse(newline < 0 ? text : text.slice(0, newline));
 }
 
 /**
@@ -159,7 +171,7 @@ export function installLazyOpen({ ctx, cfg, pool, handleForFile, record, guard }
   } catch {
     backend = undefined;
   }
-  if (!backend || backend.name !== 'session-persistence-jsonl') return null;
+  if (!backend || !['session-persistence-jsonl', 'sessionPersistence'].includes(backend.name)) return null;
   if (typeof backend.decodeStoredLog !== 'function' || typeof backend.readStoredLog !== 'function') return null;
   // Restoring the raw decoder must not retain a proxy bound to the disposed plugin context.
   backend = backend[Symbol.for('cordis.original')] ?? backend;

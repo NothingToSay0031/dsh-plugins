@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { AgentControlCenterRouter } from '../router-core.js';
 import { domainSpec } from '../router-contracts.js';
 import { installRouter } from '../router-host.js';
-import { apply as installTool } from '../tool.js';
+import { selectNativeArguments } from '../subagent/selection.js';
 
 const fast = { provider: 'test', model: 'fast', reasoningEffort: 'off', allowedEfforts: ['off'] };
 const deep = { provider: 'test', model: 'deep', reasoningEffort: 'high', allowedEfforts: ['off', 'high'] };
 const route = ({ provider, model }) => ({ provider, model });
 function fixture() {
   let stored = structuredClone(domainSpec.global.initial);
-  const routes = new Map(), tools = new Map(), starts = [], hooks = {};
+  const routes = new Map(), hooks = {};
   const ctx = {
     storageDomain: { open: async () => ({ global: { get: () => stored, set: async next => { stored = structuredClone(next); } } }) },
     llm: {
@@ -21,14 +21,11 @@ function fixture() {
     },
     provide(name, value) { this[name] = value; }, effect(setup) { return setup(); }, on() {},
     connection: { fetch: { register: route => { routes.set(route.path, route); return () => {}; } } },
-    tools: { register: tool => { tools.set(tool.name, tool); return () => tools.delete(tool.name); }, get: name => tools.get(name) },
-    systemPrompt: { section() { assert.fail('Router must not inject system prompts'); }, getSectionOrder: () => 1 },
-    subagents: { resolveMaxDepth: () => 1, getProvider: name => providers.get(name), startActivation: async spec => { starts.push(spec); return { name: spec.name ?? 'child' }; } },
+    systemPrompt: { section() { assert.fail('Router must not inject system prompts'); } },
   };
-  const providers = new Map(['spawn', 'fork'].map(name => [name, { name, inheritsParentContext: name === 'fork', capabilities: { agentOptions: true, depthLimit: true, agentPreset: true } }]));
   const router = new AgentControlCenterRouter(ctx, { global: { get: () => stored, set: async next => { stored = structuredClone(next); } } });
   ctx.agentControlCenterRouter = router;
-  return { ctx, router, routes, tools, starts, hooks, getStored: () => structuredClone(stored), setStored: value => { stored = structuredClone(value); } };
+  return { ctx, router, routes, hooks, getStored: () => structuredClone(stored), setStored: value => { stored = structuredClone(value); } };
 }
 const draft = (revision = 0, defaultModel = fast) => ({ revision, default: route(defaultModel), tiers: [fast, deep] });
 
@@ -44,7 +41,7 @@ test('candidate set is unique and default must reference one of its routes', asy
   assert.equal(models.models.length, 2, 'default must not add a duplicate candidate');
   assert.deepEqual(models.models.map(row => [row.model, row.default, row.capability]), [['fast', false, 1], ['deep', true, 2]]);
   assert.deepEqual(Object.keys(models), ['models']);
-  assert.deepEqual(Object.keys(models.models[1]).sort(), ['provider', 'model', 'name', 'capability', 'default', 'reasoningEffort', 'efforts', 'available'].sort());
+  assert.deepEqual(Object.keys(models.models[1]).sort(), ['provider', 'model', 'name', 'capability', 'default', 'reasoningEffort', 'efforts'].sort());
   assert.ok(models.models.every(row => !Object.hasOwn(row, 'difficulty')));
   assert.equal(models.models[1].reasoningEffort, 'high');
   assert.equal(models.models[1].defaultReasoningEffort, undefined);
@@ -52,48 +49,41 @@ test('candidate set is unique and default must reference one of its routes', asy
   assert.equal((await router.choose({ capability: 2 })).agentOptions.reasoningEffort, 'high');
 });
 
-for (const provider of ['spawn', 'fork']) test(`${provider} uses current saved default without remounting and retains native identity`, async () => {
+test('selection adapter adds only routing arguments and leaves native-disabled/unconfigured calls alone', async () => {
   const f = fixture();
+  const args = { description: 'Child task', prompt: 'x'.repeat(20000), name: 'reviewer', cwd: '.', agent_preset: 'review' };
+  assert.strictEqual((await selectNativeArguments(args, { modelSelection: true }, f.router)).args, args);
   await f.router.save(draft());
-  installTool(f.ctx, { provider, toolName: provider === 'fork' ? 'subagent_fork' : 'subagent', modelSelection: provider === 'spawn', modelDiscovery: provider === 'spawn', agentOptions: { maxTokens: 1234 } });
-  const tool = f.tools.get(provider === 'fork' ? 'subagent_fork' : 'subagent');
-  const exec = { agent: { id: 'parent' }, signal: new AbortController().signal };
-  const call = args => tool.execute({ description: 'Child task', prompt: 'Task context', ...args }, exec);
-  await call({});
+  const first = await selectNativeArguments(args, { modelSelection: true }, f.router);
+  assert.deepEqual(first.args, { ...args, provider: 'test', model: 'fast', reasoning_effort: 'off' });
+  assert.deepEqual(args, { description: 'Child task', prompt: 'x'.repeat(20000), name: 'reviewer', cwd: '.', agent_preset: 'review' });
   await f.router.save(draft(1, deep));
-  const result = await call({});
-  assert.deepEqual(result, { kind: 'activation', name: 'child' });
-  assert.deepEqual(tool.output.render({}, result), [{ type: 'text', text: 'started subagent child' }]);
-  assert.doesNotMatch(tool.description, /settings are read|prompt-cache|whitelist/);
-  assert.deepEqual(f.starts.map(spec => spec.agentOptions.model), ['fast', 'deep']);
-  assert.equal(f.starts[1].provider, provider);
-  assert.strictEqual(f.starts[1].parent, exec.agent);
-  assert.equal(f.starts[1].agentOptions.reasoningEffort, 'high');
-  assert.equal(f.starts[1].agentOptions.maxTokens, 1234);
-  if (provider === 'fork') {
-    assert.match(tool.description, /inheriting completed turns/);
-    for (const key of ['provider', 'model', 'capability', 'reasoning_effort']) assert.equal(tool.parameters.properties[key], undefined);
-    await assert.rejects(call({ model: 'deep', provider: 'test' }), { code: 'MODEL_SELECTION_DISABLED' });
-  } else {
-    assert.ok(tool.parameters.properties.capability);
-    assert.equal(tool.parameters.properties.difficulty, undefined);
-    await call({ capability: 1 });
-    assert.equal(f.starts[2].agentOptions.model, 'fast');
-  }
+  assert.equal((await selectNativeArguments(args, { modelSelection: true }, f.router)).args.model, 'deep');
+  assert.strictEqual((await selectNativeArguments(args, { modelSelection: false }, f.router)).args, args);
+  const capability = await selectNativeArguments({ ...args, capability: 1 }, { modelSelection: true }, f.router);
+  assert.equal(capability.args.model, 'fast');
+  assert.equal(Object.hasOwn(capability.args, 'capability'), false);
+  await assert.rejects(selectNativeArguments({ ...args, capability: 1 }, { modelSelection: false }, f.router), { code: 'MODEL_SELECTION_DISABLED' });
+  await assert.rejects(selectNativeArguments({ ...args, capability: 1, provider: 'test', model: 'fast' }, { modelSelection: true }, f.router), { name: 'ZodError' });
+  await assert.rejects(selectNativeArguments({ ...args, capability: 0 }, { modelSelection: true }, f.router), { name: 'ZodError' });
 });
 
-test('unavailable candidate discovery omits internal settings and duplicate effort lists', async () => {
+test('an empty routing save disables extension selection without modifying presets', async () => {
+  const f = fixture();
+  await f.router.save(draft());
+  await f.router.save({ revision: 1, default: null, tiers: [] });
+  assert.deepEqual(f.router.settings(), { version: 2, revision: 2, default: null, tiers: [] });
+  const args = { prompt: 'native', provider: 'test', model: 'outside' };
+  assert.strictEqual((await selectNativeArguments(args, { modelSelection: true }, f.router)).args, args);
+  await assert.rejects(f.router.save({ revision: 2, default: null, tiers: [fast] }), { name: 'ZodError' });
+});
+
+test('unavailable candidate discovery omits the unresolved candidate', async () => {
   const f = fixture();
   await f.router.save(draft());
   f.ctx.llm.resolveModelInfo = async () => { throw new Error('provider unavailable'); };
   const result = await f.router.models({});
-  assert.deepEqual(Object.keys(result), ['models']);
-  for (const row of result.models) {
-    assert.equal(row.available, false);
-    assert.deepEqual(row.efforts, []);
-    assert.match(row.error, /provider unavailable/);
-    assert.equal(Object.hasOwn(row, 'allowedEfforts'), false);
-  }
+  assert.deepEqual(result, { models: [] });
 });
 
 test('new settings RPC saves live state, rejects stale or non-candidate defaults, and exposes no synthetic preset', async () => {
@@ -241,4 +231,18 @@ test('validation failures do not persist and route changes during preflight reje
   await f.router.save(draft(1, deep));
   release();
   await pending;
+});
+
+test('model discovery validation bounds provider-owned output without advertising unavailable rows', async () => {
+  const f = fixture();
+  await f.router.save(draft());
+  f.ctx.llm.resolveModelInfo = async () => { throw new Error('x'.repeat(1000)); };
+  assert.deepEqual(await f.router.models({}), { models: [] });
+  f.ctx.llm.resolveModelInfo = async () => ({ name: 'n'.repeat(1000) });
+  assert.equal((await f.router.models({})).models[0].name.length, 300);
+  const stored = f.getStored();
+  f.setStored({ ...stored, tiers: Array.from({ length: 100 }, (_, index) => ({ provider: 'test', model: 'model-' + index, allowedEfforts: [] })) });
+  assert.equal((await f.router.models({})).models.length, 100);
+  f.setStored({ ...stored, tiers: Array.from({ length: 101 }, (_, index) => ({ provider: 'test', model: 'model-' + index, allowedEfforts: [] })) });
+  await assert.rejects(f.router.models({}), { name: 'ZodError' });
 });

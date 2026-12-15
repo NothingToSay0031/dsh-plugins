@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
-import * as listPolicy from '../list-policy.js';
+import * as listPolicy from '../index.js';
 
 const anchor = process.env.DSH_LIST_POLICY_TEST_ANCHOR;
 
@@ -14,8 +14,7 @@ test('installed metadata reader accepts the bundle and list policy locales witho
     const { readPluginMeta } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-app-boot')).href);
     const parentURL = new URL('../index.js', import.meta.url).href;
     for (const [specifier, english, chinese] of [
-      ['@local/dsh-agent-control-center', 'Agent control center', '代理调度台'],
-      ['@local/dsh-agent-control-center/list-policy', 'Model tool list filtering', '模型工具列表精简'],
+      ['@local/dsh-model-list-policy', 'Model tool list filtering', '模型工具列表精简'],
     ]) {
       const meta = readPluginMeta(specifier, parentURL);
       assert.ok(meta, specifier);

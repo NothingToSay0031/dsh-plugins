@@ -1,8 +1,16 @@
 - insert:
     - id: agent-control-center
       name: '@local/dsh-agent-control-center'
-    - id: subagent-list-policy
-      name: '@local/dsh-agent-control-center/list-policy'
-      config:
-        inactiveHours: 24
-        finishedJobHours: 6
+# The Host plugin registers derived copies of these shipped presets at runtime.
+# Keep this layer to `disabled: true` (no config) so removing the bundle leaves
+# no stale copy behind and the shipped rows become effective again.
+- id: preset-standard
+  disabled: true
+- id: preset-chat
+  disabled: true
+- id: preset-ptc
+  disabled: true
+- id: preset-minimal
+  disabled: true
+- id: preset-cordis
+  disabled: true

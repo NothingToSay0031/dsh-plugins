@@ -4,13 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveLegacySession, residencyFor, verifyDerivedCacheSession, verifyLegacySession, RESIDENCY } from '../residency.mjs';
-
-const installDir = process.env.DSH_INSTALL_DIR;
-const needsElectron = !process.versions.electron && /\.asar(?:[\\/]|$)/i.test(installDir ?? '');
-const Session = needsElectron ? null : resolveLegacySession();
-const installed = { skip: !installDir
-  ? 'requires an explicit installed DSH runtime'
-  : needsElectron ? 'Desktop ASAR requires Electron-as-Node; run npm run test:installed with the Desktop executable and ASAR paths' : false };
+import { Session, installed, installDir, createSession } from './installed-fixture.mjs';
 
 class FixtureSession {
   log = [Object.freeze({ seq: 0, data: Object.freeze({ text: 'original' }) })];
@@ -32,8 +26,9 @@ class FixtureSession {
   }
 }
 
-test('installed legacy implementation passes the detached capability probe', installed, () => {
+test('installed SessionData implementation passes the detached capability probe', installed, () => {
   assert.equal(typeof Session, 'function');
+  assert.equal(verifyLegacySession(Session), true);
   assert.equal(Session.prototype[RESIDENCY], undefined);
 });
 
@@ -44,8 +39,8 @@ test('Host entry resolves the verified implementation without tool-only environm
     delete process.env.DSH_INSTALL_DIR;
     process.argv[1] = path.join(installDir, 'lib', 'host.js');
     assert.strictEqual(resolveLegacySession(), Session);
-    const session = Session.create('host-entry-residency-test');
-    assert.equal(residencyFor(session, resolveLegacySession()).mode, 'legacy-verified-capability');
+    const session = createSession('host-entry-residency-test');
+    assert.ok(residencyFor(session, resolveLegacySession()));
     process.argv[1] = 'X:/does-not-exist/host.js';
     assert.equal(resolveLegacySession(), null);
     delete process.argv[1];
@@ -162,7 +157,7 @@ test('cache APIs stay absent when only the legacy replace seam is verified', () 
 test('derived cache adapter reports counts and drops only the rebuilable cache', installed, () => {
   assert.equal(verifyDerivedCacheSession(Session), true);
   assert.equal(Session.prototype.cacheInfo, undefined);
-  const session = Session.create('cache-api-test');
+  const session = createSession('cache-api-test');
   session.append('user/message', {
     id: 'api-one', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'api' }],
   }, { surfaceOp: 'append' });
@@ -194,7 +189,7 @@ test('derived cache adapter reports counts and drops only the rebuilable cache',
 });
 
 test('active archive boundary fails closed on unknown caches and pending content changes', installed, () => {
-  const session = Session.create('active-boundary-test');
+  const session = createSession('active-boundary-test');
   const message = id => ({ id, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: id }] });
   for (let index = 0; index < 4; index++) session.append('user/message', message(`old-${index}`), { surfaceOp: 'append' });
   session.append('user/message', message('summary'), {
@@ -220,14 +215,14 @@ test('active archive boundary fails closed on unknown caches and pending content
   assert.equal(cap.archiveBoundary([], 1), null);
 });
 
-test('real legacy replacement invalidates only the owned snapshot and preserves append behavior', installed, () => {
-  const session = Session.create('residency-test');
+test('real data replacement invalidates only the owned snapshot and preserves append behavior', installed, () => {
+  const session = createSession('residency-test');
   session.append('session/title', { title: 'original', messageSeqs: [], source: { kind: 'user' } });
   const before = session.snapshotEvents();
   const original = before[0];
   const originalValue = structuredClone(original);
   const adapter = residencyFor(session, Session);
-  assert.equal(adapter.mode, 'legacy-verified-capability');
+  assert.ok(adapter.mode.includes('data'));
   const replacement = Object.freeze({ ...original });
   assert.equal(adapter.replace(0, original, replacement), true);
   const after = session.snapshotEvents();

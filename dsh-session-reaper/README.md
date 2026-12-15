@@ -1,9 +1,11 @@
-# 会话回收 / Session reaper 0.10.1
+# 会话回收 / Session reaper 0.11.0
 
-纯插件的会话载荷驻留治理：磁盘日志保持完整，只把已可靠落盘的内存事件换成可回读视图。不修改 DSH 核心安装包，不关闭别的插件创建的 Agent，不截断历史、不改变模型消息。
+纯插件的会话载荷驻留治理：磁盘日志保持完整，只把已可靠落盘的内存事件换成可回读视图；新写入使用有界编码。不修改 DSH 核心安装包，不关闭别的插件创建的 Agent，不截断历史、不改变模型消息。
 
 ## 这版解决什么
 
+- **适配 DSH 0.3.0-rc.2 的 SessionData 数据所有权**。同时替换 `Session.log` 与 `SessionData.events`，失效数据层的快照缓存；异步读取、只读 view、后续追加看到相同事件。保留 State Map 和插件投影状态。
+- **修复完整历史 fork 的编码 OOM**。JSONL 后端仍在原来的临时文件／fsync／原子发布与 append 回滚事务里写入，但逐块编码、压缩和写入，普通编码块最多 1 MiB；单个超大事件独立保真写入并计数。不会拼出数百 MiB 的全历史字符串，不截断 seed 或禁止 fork。
 - **修复长运行会话绕过驻留窗口**。明确处于 running 的会话也会把已退出当前 surface、已落盘的旧事件转为按需读取；不再因整个 Agent 活跃而把几十万条历史全部留在内存。
 - **修复跨周期回收游标**。成功分片的结束位置不再误记为失败重试点，工作配额耗尽后，下周期从已完成位置继续，而不是反复扫描同一段。
 - **短会话也纳入全局软预算**。以前不到单会话 2000 条／48 MiB 的会话会被跳过；现在所有驻留会话都有增量记账和调度资格。
@@ -40,13 +42,15 @@
 
 ## 安全与兼容
 
-日志只读；只替换帧索引确认已经可回读的事件。不动未落盘的尾部。每次提交都核对会话、日志身份及序号。闲置回收仍在活动修订或日志长度变化时中止；active 归档允许经过核对的尾部追加，每片重新验证真实 surface/cache 边界与固定切点，换代、截短、maintenance、待处理 replacement/projection 等变化立即停止。旧的冻结快照保持原内容。
+回收阶段只读磁盘日志；只替换帧索引确认已经可回读的事件。不动未落盘的尾部。每次提交都核对会话、日志身份及序号。闲置回收仍在活动修订或日志长度变化时中止；active 归档允许经过核对的尾部追加，每片重新验证真实 surface/cache 边界与固定切点，换代、截短、maintenance、待处理 replacement/projection 等变化立即停止。旧的冻结快照保持原内容。
 
 优先使用识别出的原生 residency 能力；否则在当前安装的微型 detached Session 上验证替换、快照、派生、追加和投影行为，再核对真实实例的精确原型和可写数据槽。派生缓存能力单独验证，失败则不用。不会改 Session 原型或清理未知字段。
 
-当前核心的 `SessionStore.fork()` 会把种子交给严格 JSON 快照构造，直接传懒视图会被拒绝。本版在行为验证通过的**具体 store 实例**上包一层 `prepare`：只在普通种子路径把识别出的懒事件还原成冻结数据，随后原方法执行一次；借用恢复路径、普通事件、其余参数不改，不修改原型。真实分叉在替换前、替换后和插件停止后均测试消息一致。这个无 Context／载荷缓存引用的最小兼容层随 store 存活，卸载回收器时保留，升级事务性替换且不叠加；失败保留旧兼容层。大分叉仍要按核心原流程复制历史，不能消除这个操作本身的瞬时分配。
+当前 fork 经 `SessionData` 的绑定服务创建子数据，不再经过已删除的 `SessionStore.fork/create`。本版仅在经过验证的具体 `sessionData` provider 实例上包装 `createData`：为已识别的懒事件提供去除读取元数据的临时信封，由核心原有严格校验逐事件复制、冻结；不提前物化整份 seed。服务生命周期检查仍在此 hook 之前。最小种子适配器在回收器停止后保留，使已生成的懒事件仍能分叉；升级替换而不叠加。其余创建参数、继承切点、父会话信息及事件顺序不变。
 
-空 zstd 帧修复继续保留，DSRI v3 索引格式不变；无效／损坏缓存重建，不放宽 seq 连续性与日志重写检查。
+编码适配只包装已识别 JSONL 后端实例的两个编码函数，使用运行时原生 `FileHandle.writeFile(AsyncIterable)`；不替换 `create`、句柄、锁或事务。原子发布前必须写完全部 seed，取消／错误清理与 append 回滚沿用核心实现。插件卸载时恢复原编码函数。fork 仍按核心规则保留完整事件树，插件消除的是全历史字符串和整批压缩拼接的额外峰值。
+
+适配新版 Zstd 拼接帧解码行为：按标准帧／block 长度和 checksum 边界逐帧解码，不再依赖 `bytesWritten` 停在第一帧；读取头部不会把下一帧的残片一起解压。空帧处理保留，DSRI v3 索引格式不变；无效／损坏缓存重建，不放宽 seq 连续性与日志重写检查。
 
 ## 安装、升级与配置
 
@@ -95,8 +99,10 @@
 - `scheduler`: workMs（累积 CPU 工作时间近似）、wallMs、slices、maxSliceMs、overruns。单次同步解压／缓存采用／存盘可能超过 8 ms；超过目标如实报告，不承诺硬实时。
 - `perSession`: events、residentMB、pinnedMB、keepFrom、floorTrimmed、coldBudget、touched、pending、failures、droppedDerived、mode。
 - `hydration` / `indexPool`: 独立缓存容量、估算字节和命中统计；gc 始终 false。
+- `compatibility`（loaded 行）：`dataBacked`、`forkCompatible`、`boundedPersistence`、`derivedCache`；不再把“store 没有 fork 方法”误判为 fork 已兼容。
+- `persistenceEncoding`：编码块数、最大块字节数、超过块上限的单事件数。
 
-常见 mode：`active` / `hot`（受保护）、`active-archive`（运行中旧历史归档）、`resident`（无需处理）、`lazy`、`dry-run`、`indexing`、`index-deferred`、`cycle-deferred`、`work-deferred`、`lazy-unavailable`、`residency-api-required`、`changed`、`error`。
+常见 mode：`active` / `hot`（受保护）、`active-archive`（运行中旧历史归档）、`resident`（无需处理）、`lazy`、`dry-run`、`indexing`、`index-deferred`、`cycle-deferred`、`work-deferred`、`lazy-unavailable`、`residency-api-required`、`persistence-api-required`、`persistence-retained`（尚有不可安全释放的写句柄前缀）、`changed`、`error`。
 
 首次预算未达／未知、兼容失败或同步操作超时会限频写 Host warning，具体原因看 byReason。不要把“扫描条数”当作“实际已释放”。
 
@@ -109,3 +115,5 @@ node test/run-installed.mjs 'D:\DSH NEXT\DSH NEXT.exe' 'D:\DSH NEXT\resources\ap
 ```
 
 普通 Node 无法读取 ASAR，安装专用测试会明确 skip；`test:installed` 必须使用当前 Desktop Electron，要求全量零失败、零跳过。覆盖增量预算／unknown、全局高低水位、短会话／活跃上下文保护、运行中 2000 条尾部与历史归档、持续追加及跨周期游标、未落盘重试、日志换代、缓存失效／投影、真实分叉、生命周期以及 spill 策略。离线负载测试与实际部署运行数字见 [0.10.0 验证与上线记录](docs/validation-0.10.0.md)，不把短时测试说成长时间稳定性证明。
+
+0.11 的真实历史隔离测试：对发生 OOM 的会话按原 fork 规则继承 168,516 条事件，逐事件与源日志比较全部相同，子日志另有 1 条继承结束标记；505 个编码块，最大 1,048,573 字节，无超限事件。4 GiB old-space 下采样 heapUsed 峰值约 1,761 MiB、RSS 约 2,171 MiB，完整创建与流式比对约 13.1 秒。源会话只读，测试子日志位于独占临时目录并已清理。另有 452,722,855 字节 Unicode 历史在 256 MiB old-space 下完整写入、逐行校验通过；这些数字分别度量真实事件树和编码工作集，不混为同一负载。

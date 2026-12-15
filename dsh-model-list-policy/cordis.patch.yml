@@ -1,0 +1,6 @@
+- insert:
+    - id: subagent-list-policy
+      name: '@local/dsh-model-list-policy'
+      config:
+        inactiveHours: 24
+        finishedJobHours: 6

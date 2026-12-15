@@ -3,27 +3,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { clearHydration, hydrationStats, lazyEvent } from '../lazy.mjs';
-import { residencyFor, resolveLegacySession } from '../residency.mjs';
-
-const installDir = process.env.DSH_INSTALL_DIR;
-const needsElectron = !process.versions.electron && /\.asar(?:[\\/]|$)/i.test(installDir ?? '');
-const Session = needsElectron ? null : resolveLegacySession();
-const installed = { skip: !installDir
-  ? 'requires an explicit installed DSH runtime'
-  : needsElectron ? 'Desktop ASAR requires Electron-as-Node; run npm run test:installed with the Desktop executable and ASAR paths' : false };
+import { residencyFor } from '../residency.mjs';
+import { Session, installed, createSession, dataOfSession, logOf } from './installed-fixture.mjs';
 
 const dataOf = (object, key) => {
   const descriptor = Object.getOwnPropertyDescriptor(object, key);
   return descriptor && Object.hasOwn(descriptor, 'value') ? descriptor : null;
 };
-const logOf = (session) => dataOf(session, 'log').value;
 const user = (id, text) => ({ id, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] });
-const assistant = (id, text) => ({ message: { id, role: 'assistant', content: [{ type: 'text', text }] } });
+const assistant = (id, text) => ({ turn: 1, step: 1, stream: [], message: { id, role: 'assistant', source: { kind: 'model', provider: 'test', model: 'test' }, content: [{ type: 'text', text }] } });
 
 test('dropDerived releases Session.derived after lazy substitution without hydrating', installed, (t) => {
   clearHydration();
   t.after(clearHydration);
-  const session = Session.create('cache-lazy-drop');
+  const session = createSession('cache-lazy-drop');
   session.append('user/message', user('m1', 'hello'), { surfaceOp: 'append' });
   session.append('assistant/message', assistant('a1', 'world'), { surfaceOp: 'append' });
   const derivedSnapshot = session.deriveMessages();
@@ -40,7 +33,8 @@ test('dropDerived releases Session.derived after lazy substitution without hydra
   };
   const log = logOf(session);
   for (let index = 0; index < log.length; index += 1) {
-    log[index] = Object.freeze(lazyEvent(originals[index], originals[index].seq, hydrate));
+    const replacement = Object.freeze(lazyEvent(originals[index], originals[index].seq, hydrate));
+    assert.equal(adapter.replace(index, originals[index], replacement), true);
   }
   reads = 0;
 
@@ -74,24 +68,22 @@ test('dropDerived releases Session.derived after lazy substitution without hydra
 });
 
 test('dropDerived leaves old snapshots and tool history intact', installed, () => {
-  const session = Session.create('cache-snapshot');
+  const session = createSession('cache-snapshot');
   session.append('user/message', user('m1', 'snapshot'), { surfaceOp: 'append' });
   session.deriveMessages();
   const full = session.snapshotEvents();
   const range = session.snapshotEvents(0, 1);
   const history = session.toolHistory();
-  const historyProjection = dataOf(session, 'toolHistoryProjection').value;
-  const historySeq = dataOf(session, 'toolHistorySeq').value;
+  const historyState = dataOfSession(session).getState('toolHistory');
   const adapter = residencyFor(session, Session);
   const log = logOf(session);
   assert.equal(adapter.dropDerived(log, log.length), true);
   assert.strictEqual(session.snapshotEvents(), full);
   assert.strictEqual(full[0], log[0]);
   assert.strictEqual(range[0], log[0]);
-  assert.strictEqual(dataOf(session, 'eventsSnapshot').value, full);
+  assert.strictEqual(dataOf(dataOfSession(session), 'eventsSnapshot').value, full);
   assert.deepEqual(session.toolHistory(), history);
-  assert.strictEqual(dataOf(session, 'toolHistoryProjection').value, historyProjection);
-  assert.equal(dataOf(session, 'toolHistorySeq').value, historySeq);
+  assert.deepEqual(dataOfSession(session).getState('toolHistory'), historyState);
   assert.equal(adapter.cacheInfo().derivedMessages, 0);
 });
 
@@ -111,7 +103,7 @@ test('projected messages are reported un-reclaimable and survive dropDerived', i
       })]]);
     },
   };
-  const session = Session.create('cache-projection', undefined, undefined, undefined, [projection]);
+  const session = createSession('cache-projection', undefined, undefined, undefined, [projection]);
   session.append('user/message', user('m1', 'projection'), { surfaceOp: 'append' });
   session.append(projection.type, { marker: 'kept' });
   assert.equal(session.deriveMessages()[0].content[0].text, 'projected:kept');
@@ -157,7 +149,7 @@ test('dropDerived during a pending projection keeps its semantics', installed, (
       })]]);
     },
   };
-  const session = Session.create('cache-pending-projection', undefined, undefined, undefined, [projection]);
+  const session = createSession('cache-pending-projection', undefined, undefined, undefined, [projection]);
   session.append('user/message', user('m1', 'pending'), { surfaceOp: 'append' });
   session.deriveMessages();
   const adapter = residencyFor(session, Session);
@@ -183,7 +175,7 @@ test('dropDerived during a pending projection keeps its semantics', installed, (
 });
 
 test('a batch that only appends leaves the cache exact', installed, () => {
-  const session = Session.create('cache-batch');
+  const session = createSession('cache-batch');
   session.append('user/message', user('m1', 'one'), { surfaceOp: 'append' });
   session.deriveMessages();
   const adapter = residencyFor(session, Session);
@@ -204,7 +196,7 @@ test('a batch that only appends leaves the cache exact', installed, () => {
 });
 
 test('dropDerived rebuilds across append and compaction-style replacement', installed, () => {
-  const session = Session.create('cache-append-compaction');
+  const session = createSession('cache-append-compaction');
   session.append('user/message', user('m1', 'one'), { surfaceOp: 'append' });
   session.append('assistant/message', assistant('a1', 'two'), { surfaceOp: 'append' });
   session.deriveMessages();
@@ -239,7 +231,7 @@ test('dropDerived rebuilds across append and compaction-style replacement', inst
 });
 
 test('cache methods fail closed on slot drift and bad arguments', installed, () => {
-  const session = Session.create('cache-drift');
+  const session = createSession('cache-drift');
   session.append('user/message', user('m1', 'drift'), { surfaceOp: 'append' });
   session.deriveMessages();
   const adapter = residencyFor(session, Session);

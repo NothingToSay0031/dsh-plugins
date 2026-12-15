@@ -38,7 +38,6 @@ test('read-only Host roster and collab_models share exact rows without exposing 
   assert.deepEqual(roster, { models: [
     { model: 'live/b', name: 'B', capability: 1 },
     { model: 'live/a', name: 'A', capability: 2, default: true, efforts: ['high'], defaultEffort: 'high' },
-    { model: 'live/gone', name: 'gone', capability: 3, available: false },
   ] });
   assert.deepEqual(roster.models, (await f.service.models(agent)).models);
   assert.deepEqual(f.settings(), initial, 'reading never changes candidate settings');

@@ -10,17 +10,9 @@ import { createRequire } from 'node:module';
 import { normalizeConfig, Config, DEFAULTS } from '../config.mjs';
 import { createLedger, updateLedger } from '../budget.mjs';
 import { applyGovernor } from '../runtime.mjs';
-import { residencyFor, resolveLegacySession } from '../residency.mjs';
+import { residencyFor } from '../residency.mjs';
 import { clearHydration } from '../lazy.mjs';
-
-const installDir = process.env.DSH_INSTALL_DIR;
-const needsElectron = !process.versions.electron && /\.asar(?:[\\/]|$)/i.test(installDir ?? '');
-const Session = needsElectron ? null : resolveLegacySession();
-const installedModule = !installDir || needsElectron ? null : createRequire(path.join(installDir, 'package.json'))('@deepseek-ai/dsh-session');
-const SessionStore = installedModule?.SessionStore ?? null;
-const installed = { skip: !installDir
-  ? 'requires an explicit installed DSH runtime'
-  : needsElectron ? 'Desktop ASAR requires Electron-as-Node; run npm run test:installed with the Desktop executable and ASAR paths' : false };
+import { Session, installed, installDir, context as dataContext, createSession as newSession, fixtureStore, replaceLog } from './installed-fixture.mjs';
 
 const MB = 1048576;
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'reaper-governor-'));
@@ -49,7 +41,7 @@ function zstdLog(events, id) {
 }
 
 function createSession(id, count, textSize) {
-  const session = Session.create(id);
+  const session = newSession(id);
   for (let index = 0; index < count; index += 1) {
     session.append('user/message', {
       id: `${id}-m${index}`,
@@ -66,6 +58,7 @@ function fakeContext(sessions, agents) {
   const listeners = new Map();
   const timers = [];
   const cleanups = [];
+  const { sessionData } = dataContext();
   const service = {
     list: () => [...sessions.values()],
     get: id => sessions.get(String(id)),
@@ -78,6 +71,7 @@ function fakeContext(sessions, agents) {
     events: { dispatch() { return []; } },
     get(name) {
       if (name === 'agents') return { get: id => agents.get(String(id)) };
+      if (name === 'sessionData') return sessionData;
       return undefined;
     },
     on(name, listener) {
@@ -94,7 +88,7 @@ function fakeContext(sessions, agents) {
     },
     effect(factory) {
       const result = factory();
-      // SessionStore.create() registers an effect generator that enters and announces the session.
+      // Run synchronous Cordis effect generators used by installed services.
       if (result && typeof result.next === 'function') {
         let step = result.next();
         while (!step.done) step = result.next(step.value);
@@ -245,7 +239,7 @@ async function start(worldState, cfg, now, usage, options = {}) {
 
 function storeContext(dir) {
   const state = world({ count: 0, dir });
-  const store = new SessionStore(state.ctx);
+  const store = fixtureStore(state.sessions);
   state.ctx.sessions = store;
   return { state, store };
 }
@@ -526,7 +520,7 @@ test('a log replacement during a yielded reap aborts and leaves the replacement 
       manual.step();
       if (!replaced && lazyCount(created.session) > 0) {
         replacement = originalEvents.slice();
-        created.session.log = replacement;
+        replaceLog(created.session, replacement);
         replaced = true;
       }
     }
@@ -578,8 +572,7 @@ test('a session disposed during a yielded reap aborts without throwing', install
   }
 });
 
-test('real SessionStore forks stay identical before and after lazy replacement', installed, async () => {
-  assert.equal(typeof SessionStore, 'function');
+test('data-backed forks stay identical before and after lazy replacement', installed, async () => {
   const { state, store } = storeContext(tempDir('fork'));
   const source = store.create('src');
   for (let index = 0; index < 4; index += 1) {
@@ -621,7 +614,7 @@ test('real SessionStore forks stay identical before and after lazy replacement',
 });
 
 function compactedSession(state, id, history = 2200, tail = 16) {
-  const session = state.ctx.sessions.prepare ? state.ctx.sessions.create(id) : Session.create(id);
+  const session = typeof state.ctx.sessions.create === 'function' ? state.ctx.sessions.create(id) : newSession(id);
   session.append('system/message', {
     turn: 0, step: 0,
     message: { id: `${id}-system`, role: 'system', source: { kind: 'system-prompt' },
@@ -749,8 +742,8 @@ test('active archival stops at yield when phase, surface safety, lifecycle or lo
           { surfaceOp: { op: 'replace', startSeq: 41, endSeq: 44 }, sourceEventSeqs: [41, 42, 43, 44] });
         state.ctx.emit('session/event', source);
       }
-      if (change === 'log') source.log = [...source.log];
-      if (change === 'truncate') source.log.length--;
+      if (change === 'log') replaceLog(source, [...source.log]);
+      if (change === 'truncate') replaceLog(source, source.log.slice(0, -1));
       if (change === 'dispose') { state.sessions.delete(source.id); state.ctx.emit('session/disposed', source); }
       if (change === 'stop') handle.stop();
       manual.run();

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { apply, Config, lastActivity } from '../list-policy.js';
+import { apply, Config, lastActivity } from '../index.js';
 
 const hour = 3_600_000;
 const now = 1_800_000_000_000;
