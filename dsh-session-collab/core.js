@@ -639,12 +639,15 @@ export class Collaboration {
     if (!cached) return true;
     return Date.now() - cached.at >= EVIDENCE_TTL_MS;
   }
+  setReceiptProjectionHandle(handle) {
+    this.receiptProjectionHandle = handle;
+  }
   /** Shape one public record from the evidence that is already known. */
   shape(record) {
     if (record.kind !== 'send') return clone(record);
     let evidence = this.knownEvidence(record);
     const session = this.ctx.sessions.get(record.to);
-    if (session) evidence = this.ctx.sessionProjections.stateOf(session, PROJECTION)?.receipts?.[record.message.id] ?? evidence;
+    if (session) evidence = this.receiptProjectionHandle?.stateOf(session)?.receipts?.[record.message.id] ?? evidence;
     return { ...clone(record), ...(evidence ? { evidence: clone(evidence) } : {}), sessionMessageId: record.message.id, accepted: record.state === 'accepted', admitted: evidence?.admittedSeq != null };
   }
   /**

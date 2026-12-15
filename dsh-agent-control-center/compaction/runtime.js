@@ -187,9 +187,6 @@ export function createCompactionService({
   }
 
   async function plan(body) {
-    if (isRecord(body) && Object.hasOwn(body, 'subagentRoutes')) {
-      fail('请通过子代理设置接口保存模型路由。', { code: 'agent-control-center/legacy-route-api' });
-    }
     const record = store.get();
     const upstreamMap = managedUpstream(upstreamReader());
     const current = effectiveSettings(record, upstreamMap);

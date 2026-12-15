@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Agent control center",
-    "description": "Configure per-model compaction targets, subagent candidates, capability ranking and default reasoning efforts in one page."
+    "description": "Configure per-model compaction targets and the official subagent default model and reasoning effort."
   }
 }

@@ -30,6 +30,7 @@
         hydrationCacheSize: 256
         hydrationCacheMB: 64
         pressureMB: 3200
+        forkHeadroomMB: 512
         # Eager decode yields during open; post-open reclamation governs steady residency.
         lazyOpen: false
         types: ['tool/result', 'assistant/message', 'assistant/attempt', 'user/message', 'developer/message', 'system/message', 'tool/call', 'request/header', 'agent/inbox/spliced', 'job/settled', 'job/registered']

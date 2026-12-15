@@ -14,7 +14,7 @@ export const DEFAULTS = Object.freeze({
   maxReapSessionsPerCycle: 8, maxReapMBPerCycle: 64,
   indexCacheSize: 64, indexCacheMB: 64, indexCacheDir: '',
   hydrationCacheSize: 256, hydrationCacheMB: 64,
-  pressureMB: 3200, types: DEFAULT_TYPES,
+  pressureMB: 3200, forkHeadroomMB: 512, types: DEFAULT_TYPES,
   logFile: '', lazyLogFile: '', lazyOpen: false,
   lazyOpenHeadroomMB: 1024, lazyOpenMinMB: 16, lazyOpenBudgetMs: 8,
 });
@@ -26,7 +26,7 @@ const LIMITS = {
   eventsPerSlice: [1, 1024], indexBudgetMs: [1, 1000], indexSlicesPerSession: [1, 64],
   indexBuildsPerTick: [0, 64], maxReapSessionsPerCycle: [1, 256], maxReapMBPerCycle: [1, 1024],
   indexCacheSize: [1, 256], indexCacheMB: [1, 1024], hydrationCacheSize: [8, 4096],
-  hydrationCacheMB: [4, 1024], pressureMB: [64, 1048576], lazyOpenHeadroomMB: [0, 1048576],
+  hydrationCacheMB: [4, 1024], pressureMB: [64, 1048576], forkHeadroomMB: [64, 1048576], lazyOpenHeadroomMB: [0, 1048576],
   lazyOpenMinMB: [1, 1048576], lazyOpenBudgetMs: [1, 1000],
 };
 

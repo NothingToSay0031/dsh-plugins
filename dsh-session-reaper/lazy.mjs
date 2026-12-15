@@ -904,6 +904,10 @@ export function isHydrated(seq, hydrate) {
  * them without capturing anything.
  */
 const GETTERS = new Map();
+// A shape alone does not authorize immutable sharing at a fork boundary. Weak
+// membership survives plugin reloads without retaining any event or its payload.
+const OWNED_VIEWS = globalThis[Symbol.for('dsh-session-reaper.owned-views.v1')] ??= new WeakSet();
+export const ownsLazyEvent = event => OWNED_VIEWS.has(event);
 
 function getterFor(key) {
   let getter = GETTERS.get(key);
@@ -1063,6 +1067,7 @@ export function lazyEvent(event, seq, hydrate) {
     __lazy: { value: true, enumerable: false },
     __bytes: { value: bytes, enumerable: false },
   });
+  OWNED_VIEWS.add(view);
   return view;
 }
 
@@ -1094,6 +1099,7 @@ export function lazyOpenEvent(seq, hydrate) {
     __owner: { value: hydrate, enumerable: false },
     __lazy: { value: true, enumerable: false },
   });
+  OWNED_VIEWS.add(view);
   return Object.freeze(view);
 }
 

@@ -9,7 +9,7 @@
 // and removing its bundle restores the shipped rows.
 
 import { applyPresetOverrides } from './compaction/patch-document.js';
-import { routePresetPlugins } from './preset-routing.js';
+import { SUBAGENT_TOOL_ID, SUBAGENT_TOOL_NAME } from './subagent-defaults.js';
 
 export const MANAGED_PRESET_IDS = Object.freeze(['standard', 'chat', 'ptc', 'minimal', 'cordis']);
 export const COMPACTION_BASIC_ID = 'compaction-basic';
@@ -33,6 +33,36 @@ export function findPluginRow(rows, id) {
     if (!found && row.id === id) found = row;
   });
   return found;
+}
+
+/**
+ * Apply the plugin's single subagent default to the official spawn tool.
+ * This is intentionally separate from compaction's preset selection: the
+ * default applies to every managed preset while compaction settings apply
+ * only to the checked presets.
+ * @param plugins - A detached preset plugin list.
+ * @param defaults - Verified `{ provider, model, reasoningEffort }`.
+ * @returns Whether an official spawn row was found and updated.
+ */
+export function applySubagentDefaults(plugins, defaults) {
+  if (!isRecord(defaults)) return false;
+  const { provider, model, reasoningEffort } = defaults;
+  if (typeof provider !== 'string' || typeof model !== 'string'
+    || typeof reasoningEffort !== 'string') return false;
+  const row = findPluginRow(plugins, SUBAGENT_TOOL_ID);
+  if (!row || row.name !== SUBAGENT_TOOL_NAME) return false;
+  const config = isRecord(row.config) ? row.config : {};
+  const agentOptions = isRecord(config.agentOptions) ? config.agentOptions : {};
+  row.config = {
+    ...config,
+    agentOptions: {
+      ...agentOptions,
+      provider,
+      model,
+      reasoningEffort,
+    },
+  };
+  return true;
 }
 
 export function findCompactionConfig(plugins) {
@@ -86,18 +116,17 @@ export function derivePresetPlugins(upstreamConfig, { presetId, selected, overri
   const source = Array.isArray(upstreamConfig?.plugins) ? upstreamConfig.plugins : [];
   if (!selected) return structuredClone(source);
   const overridden = applyPresetOverrides(source, overrideList(overrides, presetId), presetId);
-  const routed = routePresetPlugins(overridden);
   if (compactionConfig !== undefined && compactionConfig !== null) {
-    if (!applyCompactionSettings(routed, compactionConfig)) {
+    if (!applyCompactionSettings(overridden, compactionConfig)) {
       const error = new Error(`Agent preset ${presetId} has no ${COMPACTION_BASIC_ID} row to configure`);
       error.code = 'agent-control-center/compaction-row-missing';
       throw error;
     }
   }
-  return routed;
+  return overridden;
 }
 
-export function derivePresetDefinition(upstreamPreset, { settings, overrides }) {
+export function derivePresetDefinition(upstreamPreset, { settings, overrides, subagentDefaults }) {
   const config = upstreamPreset?.config;
   if (!isRecord(config) || !Array.isArray(config.plugins)) {
     throw new Error(`Agent preset ${upstreamPreset?.id ?? ''} has no plugin list`);
@@ -110,6 +139,7 @@ export function derivePresetDefinition(upstreamPreset, { settings, overrides }) 
     overrides,
     compactionConfig: selected ? settings?.config : undefined,
   });
+  if (subagentDefaults !== undefined) applySubagentDefaults(plugins, subagentDefaults);
   const definition = {
     id: typeof config.id === 'string' && config.id.trim() ? config.id.trim() : presetId,
     plugins,
@@ -125,7 +155,13 @@ export function derivePresetDefinition(upstreamPreset, { settings, overrides }) 
  * Syncs are serialized, and every registration is disposed on unload or before
  * a replacement, so the plugin never relies on persisted copies of upstream.
  */
-export function createPresetHost({ agentPresets, upstreamReader, overrides, logger }) {
+export function createPresetHost({
+  agentPresets,
+  upstreamReader,
+  overrides,
+  subagentDefaultsReader,
+  logger,
+}) {
   const registrations = new Map();
   const errors = new Map();
   let queue = Promise.resolve();
@@ -154,6 +190,14 @@ export function createPresetHost({ agentPresets, upstreamReader, overrides, logg
       if (closed) return;
       await disposeRegistrations();
       errors.clear();
+      let subagentDefaults;
+      if (typeof subagentDefaultsReader === 'function') {
+        try {
+          subagentDefaults = await subagentDefaultsReader();
+        } catch (error) {
+          logger?.warn?.('agent-control-center: failed to resolve subagent defaults', error);
+        }
+      }
       const upstream = upstreamReader() || [];
       const seen = new Set();
       for (const preset of upstream) {
@@ -168,13 +212,14 @@ export function createPresetHost({ agentPresets, upstreamReader, overrides, logg
         if (!preset.disabled) continue;
         let definition;
         try {
-          definition = derivePresetDefinition(preset, { settings, overrides });
+          definition = derivePresetDefinition(preset, { settings, overrides, subagentDefaults });
         } catch (error) {
           errors.set(preset.id, error instanceof Error ? error.message : String(error));
           try {
             definition = derivePresetDefinition(preset, {
               settings: { ...settings, presets: [] },
               overrides: undefined,
+              subagentDefaults,
             });
           } catch (fallbackError) {
             logger?.warn?.(`agent-control-center: cannot register preset ${preset.id}`, fallbackError);

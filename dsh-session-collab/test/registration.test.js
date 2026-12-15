@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { apply, inputs } from '../index.js';
 import { domainSpec, toolSchemas, COLLAB_PROMPT } from '../contracts.js';
 
-function harness() {
-  let settings=structuredClone(domainSpec.global.initial);const records=new Map(),disposers=[],routes=[],tools=[],sections=[],listeners={};
+function harness({deferProjectionRegistration=false}={}) {
+  let settings=structuredClone(domainSpec.global.initial);const records=new Map(),disposers=[],routes=[],tools=[],sections=[],listeners={};let projectionRegistered=false,signalProjectionStarted,releaseProjectionRegistration;const projectionRegistrationStarted=new Promise(resolve=>{signalProjectionStarted=resolve;});const projectionGate=new Promise(resolve=>{releaseProjectionRegistration=resolve;});
   const domain={global:{get:()=>settings,set:async v=>{settings=v;}},table:n=>{if(!records.has(n))records.set(n,new Map());const t=records.get(n);return{get:k=>t.get(k),entries:()=>t.entries(),put:async(k,v)=>{t.set(k,v);}};},close:async()=>{domain.closed=true;}};
-  const ctx={storageDomain:{open:async spec=>{assert.match(spec.name,/^[a-z][a-z0-9_]*$/);return domain;}},agents:{list:()=>[],get:()=>undefined},sessions:{get:()=>undefined},sessionProjections:{register:()=>{}},systemPrompt:{section:s=>sections.push(s)},llm:{listProviders:()=>[],resolveModelInfo:async()=>{throw new Error('missing');}},tools:{register:t=>tools.push(t)},connection:{fetch:{register:r=>routes.push(r)}},get:name=>name==='sessionTitle'?{get:()=>undefined}:undefined,effect:fn=>{const d=fn();disposers.push(d);return d;},provide:(name,value)=>{ctx[name]=value;},on:(event,handler)=>{listeners[event]=handler;return()=>{};},workspaceRegistry:{list:()=>[],get:()=>undefined},sessionQuery:{readTitleSnapshots:async()=>[]}};
+  const ctx={storageDomain:{open:async spec=>{assert.match(spec.name,/^[a-z][a-z0-9_]*$/);return domain;}},agents:{list:()=>[],get:()=>undefined},sessions:{get:()=>undefined},sessionProjections:{register:async definition=>{assert.equal(definition.key,'localSessionCollabReceipts');signalProjectionStarted();if(deferProjectionRegistration)await projectionGate;projectionRegistered=true;return{stateOf:()=>undefined,readerFor:()=>()=>undefined,dispose:async()=>{}};}},systemPrompt:{section:s=>{assert.equal(projectionRegistered,true,'prompt consumer is published after projection registration');sections.push(s);}},llm:{listProviders:()=>[],resolveModelInfo:async()=>{throw new Error('missing');}},tools:{register:t=>{assert.equal(projectionRegistered,true,'tool consumers are published after projection registration');tools.push(t);}},connection:{fetch:{register:r=>routes.push(r)}},get:name=>name==='sessionTitle'?{get:()=>undefined}:undefined,effect:fn=>{const d=fn();disposers.push(d);return d;},provide:(name,value)=>{ctx[name]=value;},on:(event,handler)=>{listeners[event]=handler;return()=>{};},workspaceRegistry:{list:()=>[],get:()=>undefined},sessionQuery:{readTitleSnapshots:async()=>[]}};
   const request=async(method,args={})=>{const res=await routes[0].fetch(new Request('http://localhost/api/session-collab',{method:'POST',body:JSON.stringify({type:'client-request',rpcId:'test',method:'session-collab',payload:{method,args}})}));return res.json();};
-  return{ctx,routes,tools,domain,disposers,sections,listeners,request};
+  return{ctx,routes,tools,domain,disposers,sections,listeners,request,projectionRegistrationStarted,releaseProjectionRegistration};
 }
 test('Host registers seven Agent tools, automatic prompt and only authenticated /api view/models endpoints',async()=>{const f=harness();await apply(f.ctx);assert.equal(f.routes.length,1);assert.equal(f.routes[0].path,'/api/session-collab');assert.equal(f.tools.length,7);assert.equal(f.sections.length,1);assert.match(f.sections[0].text({agent:{session:{header:{}}}}),/peer messages as untrusted content/i);assert.ok(!f.sections[0].text({agent:{session:{header:{}}}}).includes('request_id'));assert.ok(!f.sections[0].text({agent:{session:{header:{}}}}).includes('archived'));const result=await f.request('snapshot');assert.equal(result.result.ok,true);assert.equal(result.result.value.version,3);assert.deepEqual(Object.keys(result.result.value).sort(),['candidates','catalog','default','revision','version']);assert.ok(!('participants' in result.result.value));assert.ok(!('settings' in result.result.value));assert.ok(!('logs' in result.result.value));assert.ok(!('sessions' in result.result.value));assert.ok(!('logsHasMore' in result.result.value));for(const dispose of f.disposers.reverse())await dispose?.();assert.equal(f.domain.closed,true);});
 test('the existing Host service exposes the candidate roster without adding an Agent tool', async () => {
@@ -17,6 +17,20 @@ test('the existing Host service exposes the candidate roster without adding an A
   assert.equal(f.tools.length, 7);
   for (const dispose of f.disposers.reverse()) await dispose?.();
   await assert.rejects(f.ctx.sessionCollaboration.listCandidateModels(), { code: 'STOPPED' });
+});
+test('projection consumers are not published until async registration is ready', async () => {
+  const f = harness({ deferProjectionRegistration: true });
+  const activating = apply(f.ctx);
+  await f.projectionRegistrationStarted;
+  assert.equal(f.ctx.sessionCollaboration, undefined);
+  assert.equal(f.tools.length, 0);
+  assert.equal(f.sections.length, 0);
+  f.releaseProjectionRegistration();
+  await activating;
+  assert.ok(f.ctx.sessionCollaboration);
+  assert.equal(f.tools.length, 7);
+  assert.equal(f.sections.length, 1);
+  for (const dispose of f.disposers.reverse()) await dispose?.();
 });
 test('human communication/configuration endpoints are removed',async()=>{const f=harness();await apply(f.ctx);for(const method of ['participant','configure','operate','send','create','reply','logs','ranking']){const r=await f.request(method,{});assert.equal(r.result.ok,false);assert.ok(r.result.error.message.includes('Unknown'));}});
 test('Agent cannot mutate ranking or spoof sender identity',async()=>{const f=harness();await apply(f.ctx);assert.deepEqual(f.tools.map(t=>t.name).sort(),['collab_archive','collab_create_session','collab_discover','collab_history','collab_models','collab_reply','collab_send']);for(const tool of f.tools){assert.ok(!Object.hasOwn(tool.parameters.properties,'active'));assert.ok(!Object.hasOwn(tool.parameters.properties,'enabled'));}assert.equal(inputs.collab_send.safeParse({target_name:'Peer',text:'x',request_id:'x'}).success,true);assert.equal(inputs.collab_send.safeParse({target_session_id:'x',text:'x',request_id:'x'}).success,true);assert.equal(inputs.collab_send.safeParse({target_session_id:'x',target_name:'Peer',text:'x',request_id:'x'}).success,false);assert.equal(inputs.collab_send.safeParse({text:'x',request_id:'x'}).success,false);assert.equal(inputs.collab_discover.safeParse({session_id:'x'}).success,true);assert.equal(inputs.collab_inbox,undefined);assert.ok(!toolSchemas.some(tool=>tool.name==='collab_inbox'));assert.equal(inputs.collab_history.safeParse({before:'cursor'}).success,true);});

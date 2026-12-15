@@ -36,9 +36,10 @@ export async function apply(ctx) {
   const domain = await ctx.storageDomain.open(domainSpec);
   const service = new Collaboration(ctx, domain);
   ctx.effect(() => () => service.close());
-  ctx.provide('sessionCollaboration', service);
   await service.initialize();
-  ctx.sessionProjections.register(receiptProjection);
+  const receiptProjectionHandle = await ctx.sessionProjections.register(receiptProjection);
+  service.setReceiptProjectionHandle(receiptProjectionHandle);
+  ctx.provide('sessionCollaboration', service);
   ctx.systemPrompt.section({
     name: 'local:session-collaboration', order: 71,
     text: context => !context.agent || service.ordinary(context.agent) ? COLLAB_PROMPT : '',

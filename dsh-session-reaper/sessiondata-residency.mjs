@@ -35,6 +35,9 @@ try {
 } catch { host = null; /* An unavailable or unknown Host leaves this adapter disabled. */ }
 
 export const modernSession = host?.Session ?? null;
+// Resolved from the detached *writable* provider probe, never a foreign data's
+// constructor. Fork residency must preserve the native private service binding.
+export const persistedDataClass = host?.persistedPrototype?.constructor ?? null;
 const verified = new WeakMap();
 const assert = value => { if (!value) throw new Error('unsupported data-backed residency'); };
 let managerPrototype = null;

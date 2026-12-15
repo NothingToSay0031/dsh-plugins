@@ -2,8 +2,7 @@
 // derivation, and protection of every field outside the managed settings.
 
 import { createRequire } from 'node:module';
-import { ENTRY_LIST_SCHEMA, dumpEntryList } from '../preset-baseline.js';
-import { routePresetPlugins } from '../preset-routing.js';
+import { ENTRY_LIST_SCHEMA } from '../preset-baseline.js';
 import { fail, isRecord, canonical } from './domain.js';
 const require = createRequire(import.meta.url);
 const yaml = require('../vendor/js-yaml.cjs');
@@ -273,7 +272,7 @@ export function parseEntryList(text, label) {
 // follows that list too and the same comparison works on a whole row and on
 // a bare child list.
 export function stripManagedFields(rows) {
-  const clone = routePresetPlugins(rows);
+  const clone = structuredClone(rows);
   const visit = list => {
     if (!Array.isArray(list)) return;
     for (const row of list) {
@@ -419,8 +418,6 @@ export function presetBaseline(source, overrides) {
 // upstream holds and the profile does not is an outdated copy: the rewrite
 // restores it and nothing is lost.
 export function presetDrift(current, baseline) {
-  current = routePresetPlugins(current);
-  baseline = routePresetPlugins(baseline);
   const drift = [];
   const sameValue = (left, right) => JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
   const visit = (currentRows, baselineRows, prefix) => {
@@ -595,21 +592,6 @@ export function appendPresetRow(text, row, newline) {
   return `${base}${row}${newline}`;
 }
 
-// Called only by an explicit SAVE. The shared routing module owns the entire
-// migration; this adapter only writes its result back into the selected row.
-export function migratePresetRow(text, presetId, newline) {
-  const current = currentPresetRow(text, presetId);
-  if (!current) return text;
-  const rows = parseDocuments(current.text);
-  rows[0].config.plugins = routePresetPlugins(rows[0].config.plugins);
-  let migrated = dumpEntryList(rows).replace(/\n$/, '').replace(/\n/g, newline);
-  // replacePresetRow joins with LF; carry CR at the boundary to the next row
-  // (or the original trailing newline), just as the other minimal edits do.
-  if (current.text.endsWith('\n')) migrated += newline;
-  else if (newline === '\r\n' && current.range.end < String(text).split('\n').length) migrated += '\r';
-  return replacePresetRow(text, presetId, migrated);
-}
-
 // A top-level patch row does not have to carry an `id`: the Loader dialect also
 // accepts `- insert:` rows whose real ids live inside `insert`. Matching those
 // rows by id compares every id-less row against the *first* id-less row, so a
@@ -682,9 +664,8 @@ export function assertNonselectedRowsUnchanged(originalDocs, candidateDocs, sele
     if (!candidate) fail(`preset ${id} 在写入后消失`);
     const baseline = baselines?.get(id.replace(/^preset-/, ''));
     // Without an upstream declaration the row keeps its own content. Ignore
-    // the compaction group and compare delegation rows after the shared
-    // migration, so only that migration may change their structure.
-    const stripPlugins = list => routePresetPlugins(list)
+    // the compaction group and compare every other plugin row unchanged.
+    const stripPlugins = list => structuredClone(list)
       .filter(plugin => plugin?.id !== 'compaction')
       .map(plugin => {
         if (!isRecord(plugin)) return plugin;
@@ -741,7 +722,7 @@ export function publicSnapshot(snapshot, presetSources = [], profileText = '', h
     const baseline = presetBaseline(preset, presetOverrides(snapshot.docs, preset.id));
     const currentConfig = effectivePresetConfig(profileText, homeText, preset.id);
     const rawCurrent = isRecord(currentConfig) && Array.isArray(currentConfig.plugins) ? currentConfig.plugins : null;
-    const current = rawCurrent ? routePresetPlugins(rawCurrent) : rawCurrent;
+    const current = rawCurrent;
     const homeOwned = separateHome && currentPresetRow(homeText, preset.id) !== null;
     const drift = baseline && current && !homeOwned ? presetDrift(current, baseline.plugins) : [];
     return {

@@ -14,6 +14,7 @@ import { installLazyOpen } from './lazy-open.mjs';
 import { installForkCompat } from './fork-compat.mjs';
 import { installDataForkCompat } from './data-fork-compat.mjs';
 import { installBoundedPersistence } from './bounded-persistence.mjs';
+import { createForkSeedHandler } from './fork-residency.mjs';
 
 const KEY = Symbol.for('dsh-session-reaper.governor.v1');
 const original = service => service?.[Symbol.for('cordis.original')] ?? service;
@@ -90,15 +91,17 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
   try { dataService = original(ctx.get('sessionData')); } catch {}
   try { persistence = original(ctx.get('sessionPersistence')); } catch {}
   const dataBacked = verifyDataSession(Session);
-  const uninstallForkCompat = dataService ? installDataForkCompat(dataService) : installForkCompat(sessions, { Session });
-  // New stores have no fork method: absence is no longer evidence of compatibility.
-  // Offline fake stores without a data service retain their explicit test-only route.
-  const forkReady = typeof uninstallForkCompat === 'function'
-    || (!dataService && !dataBacked && typeof sessions.fork !== 'function');
   const uninstallBounded = persistence && !cfg.dryRun ? installBoundedPersistence(persistence) : null;
   setHydrationLimit(cfg.hydrationCacheSize, cfg.hydrationCacheMB * 1048576);
   let uninstallLazyOpen = null;
   const handlesByFile = new Map();
+  const forkSeeds = dataService && !cfg.dryRun ? createForkSeedHandler({ service: dataService,
+    sessions, persistence, cfg, pool, handleForFile, record, usage }) : null;
+  const uninstallForkCompat = dataService ? installDataForkCompat(dataService, { seedHandler: forkSeeds }) : installForkCompat(sessions, { Session });
+  // New stores have no fork method: absence is no longer evidence of compatibility.
+  // Offline fake stores without a data service retain their explicit test-only route.
+  const forkReady = typeof uninstallForkCompat === 'function'
+    || (!dataService && !dataBacked && typeof sessions.fork !== 'function');
   function handleForFile(file, id) {
     let handle = handlesByFile.get(file);
     if (!handle || pool.isInvalid(handle)) {
@@ -420,6 +423,7 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
         selected: plan.selected.size },
       underPressure: pressure, hydration: hydrationStats(), indexPool: pool.stats(),
       persistenceEncoding: uninstallBounded ? { ...uninstallBounded.stats } : null,
+      forkResidency: forkSeeds ? { ...forkSeeds.stats } : null,
       skippedTicks, elapsedMs: now() - started };
   }
   const runner = createSliceRunner({ budgetMs: cfg.sliceBudgetMs, maxSteps: 64, current,
@@ -467,12 +471,15 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
   }
   record({ event: 'loaded', name: 'local-session-reaper', config: cfg, compatibility: { legacyResolved: !!Session,
     dataBacked, forkCompatible: forkReady, boundedPersistence: !!uninstallBounded,
+    forkResidency: !!forkSeeds,
     derivedCache: verifyDerivedCacheSession(Session) }, logFile,
     forcedGc: false, governor: true, liveProtection: !!agents,
     ignoredConfigKeys: cfg.ignoredKeys ?? [] });
   if (cfg.ignoredKeys?.length) warn(`legacy/unknown configuration keys are ignored: ${cfg.ignoredKeys.join(', ')}; see upgrade notes`);
   if (!forkReady || (persistence && !cfg.dryRun && !uninstallBounded)) {
     warn('the installed data/persistence provider failed its compatibility probe; inspect compatibility in the loaded record');
+  } else if (dataBacked && persistence && !cfg.dryRun && !forkSeeds) {
+    warn('fork residency protection is unavailable for this provider; the compatibility-only seed path remains active');
   }
   tick();
   return { stop, tick, runner, records, pool, flush: () => writer.flush() };

@@ -10,6 +10,6 @@ export const name = 'local-model-control';
  */
 export const inject = ['sessionProjections'];
 
-export function apply(ctx) {
-  ctx.sessionProjections.register(provenanceProjection);
+export async function apply(ctx) {
+  await ctx.sessionProjections.register(provenanceProjection);
 }

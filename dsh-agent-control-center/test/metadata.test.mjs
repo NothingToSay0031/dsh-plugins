@@ -11,7 +11,7 @@ const languageId = /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/u;
 test('control center exposes only its own root metadata and resources', async () => {
   const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
   assert.equal(manifest.name, '@local/dsh-agent-control-center');
-  assert.equal(manifest.version, '0.8.0');
+  assert.equal(manifest.version, '0.9.0');
   const { default: yaml } = await import('../vendor/js-yaml.cjs');
   const patch = yaml.load(await readFile(path.join(root, 'cordis.patch.yml'), 'utf8'));
   assert.deepEqual(patch[0].insert.map(({ id, name }) => [id, name]), [
@@ -23,6 +23,7 @@ test('control center exposes only its own root metadata and resources', async ()
   for (const row of patch.slice(1)) assert.deepEqual(Object.keys(row).sort(), ['disabled', 'id']);
   assert.equal(manifest.exports['./list-policy'], undefined);
   assert.equal(manifest.exports['./list-policy/locale/*.json'], undefined);
+  assert.equal(manifest.exports['./tool'], undefined);
   for (const prefix of ['']) {
     const key = `./${prefix}locale/*.json`;
     const target = manifest.exports[key];

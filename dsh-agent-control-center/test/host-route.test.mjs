@@ -28,13 +28,12 @@ test('host route reads runtime presets and saves compaction without touching use
   const oldProfile = process.env.DSH_PROFILE_DIR;
   const oldHome = process.env.DSH_HOME;
   assert.equal(name, 'agent-control-center');
-  const routeRef = { route: null, paths: [] };
+  const routeRef = { routes: new Map(), paths: [] };
   try {
     process.env.DSH_PROFILE_DIR = profile;
     process.env.DSH_HOME = home;
     const ctx = {
       storageDomain: storage,
-      llm: { listProviders: () => [] },
       provide(serviceName, value) { this[serviceName] = value; },
       get(serviceName) {
         if (serviceName === 'configEditor') {
@@ -47,6 +46,7 @@ test('host route reads runtime presets and saves compaction without touching use
         if (serviceName === 'profileContext') return { patchPath, home };
         return undefined;
       },
+      on() { return () => {}; },
       effect(callback) {
         const cleanup = callback();
         return () => cleanup?.();
@@ -55,7 +55,7 @@ test('host route reads runtime presets and saves compaction without touching use
         fetch: {
           register(route) {
             routeRef.paths.push(route.path);
-            routeRef.route = route;
+            routeRef.routes.set(route.path, route);
             return async () => {};
           },
         },
@@ -63,19 +63,22 @@ test('host route reads runtime presets and saves compaction without touching use
     };
     await apply(ctx);
     assert.deepEqual(routeRef.paths, [
-      '/api/agent-control-center/routing',
-      '/api/agent-control-center',
       '/api/agent-control-center/compaction',
+      '/api/agent-control-center/subagent-defaults',
     ]);
-    assert.equal(routeRef.route.path, '/api/agent-control-center/compaction');
-    assert.deepEqual(routeRef.route.methods, ['GET', 'POST']);
+    const compactionRoute = routeRef.routes.get('/api/agent-control-center/compaction');
+    assert.deepEqual(compactionRoute.methods, ['GET', 'POST']);
+    assert.deepEqual(
+      routeRef.routes.get('/api/agent-control-center/subagent-defaults').methods,
+      ['GET', 'POST'],
+    );
     assert.deepEqual([...presetService.definitions.keys()].sort(), ['chat', 'cordis', 'minimal', 'ptc', 'standard']);
     assert.equal(findPluginRow(presetService.definitions.get('standard').plugins, 'tool-result-pruner').disabled, undefined);
     assert.equal(findPluginRow(presetService.definitions.get('standard').plugins, 'tool-subagent').name, '@deepseek-ai/dsh-tool-subagent');
     assert.equal(await readFile(patchPath, 'utf8'), PROFILE_PATCH_TEXT);
     assert.deepEqual(await readdir(home), []);
 
-    const getResponse = await routeRef.route.fetch(new Request('http://127.0.0.1:8155/api/agent-control-center/compaction'));
+    const getResponse = await compactionRoute.fetch(new Request('http://127.0.0.1:8155/api/agent-control-center/compaction'));
     assert.equal(getResponse.status, 200);
     const before = await getResponse.json();
     assert.equal(before.models.length, 1);
@@ -86,7 +89,7 @@ test('host route reads runtime presets and saves compaction without touching use
     assert.equal(await readFile(patchPath, 'utf8'), PROFILE_PATCH_TEXT);
     assert.deepEqual(await readdir(home), []);
 
-    const postResponse = await routeRef.route.fetch(new Request('http://127.0.0.1:8155/api/agent-control-center/compaction', {
+    const postResponse = await compactionRoute.fetch(new Request('http://127.0.0.1:8155/api/agent-control-center/compaction', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -112,7 +115,7 @@ test('host route reads runtime presets and saves compaction without touching use
     assert.equal(record.config.modelPolicies.length, 1);
     assert.equal(record.config.maxTokens, 20000);
     assert.equal(findPluginRow(presetService.definitions.get('standard').plugins, 'tool-result-pruner').disabled, true);
-    assert.equal(findPluginRow(presetService.definitions.get('standard').plugins, 'tool-subagent').name, '@local/dsh-agent-control-center/tool');
+    assert.equal(findPluginRow(presetService.definitions.get('standard').plugins, 'tool-subagent').name, '@deepseek-ai/dsh-tool-subagent');
     assert.equal(await readFile(patchPath, 'utf8'), PROFILE_PATCH_TEXT);
     assert.deepEqual(await readdir(home), []);
   } finally {

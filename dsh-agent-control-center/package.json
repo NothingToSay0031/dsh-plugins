@@ -1,35 +1,28 @@
 {
   "name": "@local/dsh-agent-control-center",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Configure per-model compaction and candidate routing for native Subagent tools.",
+  "description": "Configure per-model compaction targets and the official subagent default model with reasoning effort.",
   "dependencies": { "zod": "^4.1.0" },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "check": "node --check index.js && node --check compaction-patch.js && node --check compaction/domain.js && node --check compaction/patch-document.js && node --check compaction/persistence.js && node --check compaction/settings-store.js && node --check compaction/legacy.js && node --check compaction/runtime.js && node --check preset-baseline.js && node --check preset-runtime.js && node --check preset-routing.js && node --check router-contracts.js && node --check router-core.js && node --check router-host.js && node --check combined-save.js && node --check tool.js && node --check subagent/native-runtime.js && node --check subagent/adapter.js && node --check subagent/selection.js && node --check subagent/discovery.js && node --check subagent/wording.js && node --check client.js"
+    "check": "node --check index.js && node --check subagent-defaults.js && node --check compaction-patch.js && node --check compaction/domain.js && node --check compaction/patch-document.js && node --check compaction/persistence.js && node --check compaction/settings-store.js && node --check compaction/legacy.js && node --check compaction/runtime.js && node --check preset-baseline.js && node --check preset-runtime.js && node --check client.js"
   },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
-    "./tool": "./tool.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
+    "subagent-defaults.js",
     "compaction-patch.js",
     "compaction/",
     "preset-baseline.js",
     "preset-runtime.js",
-    "preset-routing.js",
-    "router-contracts.js",
-    "router-core.js",
-    "router-host.js",
-    "combined-save.js",
-    "tool.js",
-    "subagent/",
     "client.js",
     "cordis.patch.yml",
     "vendor/js-yaml.cjs",

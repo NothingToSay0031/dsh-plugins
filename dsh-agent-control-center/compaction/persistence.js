@@ -7,7 +7,6 @@ import { existsSync } from 'node:fs';
 import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { dumpEntryList } from '../preset-baseline.js';
-import { needsRoutingMigration } from '../preset-routing.js';
 import {
   TargetError, fail, isRecord, buildSnapshotFromDocuments, normalizeRequest, policyKey,
   selectedPresetIds, sameSemantic, buildNextConfig, currentCompaction, verifyPresetConfigs,
@@ -16,9 +15,9 @@ import {
 import {
   PLUGIN_ROW_ID, parseDocuments, publicSnapshot, presetOverrides, presetBaseline,
   effectivePresetConfig, effectivePresetPlugins, presetDrift, sameExceptManagedFields,
-  samePresetMeta, currentPresetRow, currentPresetPlugins, modifyPresetContent,
+  samePresetMeta, currentPresetRow, modifyPresetContent,
   assertOnlyManagedFieldsChanged, replacePresetRow, appendPresetRow, buildPresetRow,
-  migratePresetRow, assertNonselectedRowsUnchanged,
+  assertNonselectedRowsUnchanged,
 } from './patch-document.js';
 
 const PATCH_BASENAME = 'cordis.patch.yml';
@@ -77,18 +76,6 @@ async function restoreOriginal(patchPath, originalText) {
   await writeAtomic(patchPath, originalText);
 }
 
-function verifyPresetMigrations(docs, selected) {
-  for (const presetId of selected) {
-    const plugins = docs.find(row => row?.id === `preset-${presetId}`)?.config?.plugins;
-    if (Array.isArray(plugins) && needsRoutingMigration(plugins)) {
-      fail(`preset-${presetId}: 预设工具模块回读不一致`, {
-        code: 'agent-control-center/readback-mismatch',
-        preset: presetId,
-      });
-    }
-  }
-}
-
 export function pathsFromOptions(options = {}) {
   const env = options.env || process.env;
   const envPatchPath = env.DSH_PROFILE_DIR
@@ -131,11 +118,6 @@ export async function getSnapshot(options = {}) {
  * the generated home-layer preset patch.
  */
 export async function applyTargets(body, options = {}) {
-  if (isRecord(body) && Object.hasOwn(body, 'subagentRoutes')) {
-    fail('请通过子代理设置接口保存模型路由。', {
-      code: 'agent-control-center/legacy-route-api',
-    });
-  }
   const paths = pathsFromOptions(options);
   const profileText = await readPatch(paths.profilePatchPath);
   const originalText = await readPatch(paths.patchPath, { optional: true });
@@ -193,8 +175,7 @@ export async function applyTargets(body, options = {}) {
       && samePresetMeta(plan.currentConfig, plan.baseline)));
 
   if (selected.length === 1 && selected[0] === 'standard'
-    && sameSemantic(snapshot, normalized) && inSync
-    && plans.every(plan => !plan.current || !needsRoutingMigration(plan.current))) {
+    && sameSemantic(snapshot, normalized) && inSync) {
     return publicApplyResult({
       changed: false,
       patchPath: paths.patchPath,
@@ -264,15 +245,6 @@ export async function applyTargets(body, options = {}) {
       ?? appendPresetRow(candidateText, built, newline);
   }
 
-  // Reads and drift checks are side-effect free. Materialize the shared
-  // delegation migration only here, as part of this selected-preset SAVE.
-  for (const presetId of selected) {
-    const plugins = currentPresetPlugins(candidateText, presetId);
-    if (plugins && needsRoutingMigration(plugins)) {
-      candidateText = migratePresetRow(candidateText, presetId, newline);
-    }
-  }
-
   if (candidateText === originalText) {
     return publicApplyResult({
       changed: false,
@@ -289,7 +261,6 @@ export async function applyTargets(body, options = {}) {
   const candidateDocs = parseDocuments(candidateText, { allowEmpty: true });
   assertNonselectedRowsUnchanged(snapshot.homeDocs, candidateDocs, selected, baselines);
   verifyPresetConfigs(candidateDocs, selected, normalized, snapshot);
-  verifyPresetMigrations(candidateDocs, selected);
   const candidateSnapshot = buildSnapshot(profileText, candidateText, paths);
   verifySnapshot(candidateSnapshot, normalized, '写入前候选校验');
 
@@ -304,7 +275,6 @@ export async function applyTargets(body, options = {}) {
     const afterDocs = parseDocuments(afterText, { allowEmpty: true });
     assertNonselectedRowsUnchanged(snapshot.homeDocs, afterDocs, selected, baselines);
     verifyPresetConfigs(afterDocs, selected, normalized, snapshot);
-    verifyPresetMigrations(afterDocs, selected);
     const afterSnapshot = buildSnapshot(profileText, afterText, paths);
     verifySnapshot(afterSnapshot, normalized, '写入后回读校验');
     const afterByKey = new Map(afterSnapshot.models.map(model => [policyKey(model.provider, model.model), model]));

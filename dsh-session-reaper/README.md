@@ -1,9 +1,11 @@
-# 会话回收 / Session reaper 0.11.0
+# 会话回收 / Session reaper 0.12.1
 
 纯插件的会话载荷驻留治理：磁盘日志保持完整，只把已可靠落盘的内存事件换成可回读视图；新写入使用有界编码。不修改 DSH 核心安装包，不关闭别的插件创建的 Agent，不截断历史、不改变模型消息。
 
 ## 这版解决什么
 
+- **限制 fork 创建期峰值**。核心原来会在子会话发布前两次深复制完整 seed。现在逐条核对父事件，只共享身份一致、已验证不可变的历史。崩溃恢复产生的未冻结收尾事件、调用方替换的普通事件和合成尾部各自独立快照并冻结，不修改父对象，也不会仅因一条普通事件而重复制整段历史。保留完整校验和单次原子持久化；返回前将懒事件绑定到子会话自己的文件。
+- **先检查空间，再复制和排队**。重放、写盘和索引阶段串行。准入计入当前堆、正在创建的 fork、排队元数据及其独立副本，默认另留 512 MiB 堆余量。每次 fork 需单独快照的事件估重合计上限 32 MiB，共享部分不受此上限限制。无法验证来源时只允许有界的原生快照；不可称量或超限会拒绝本次请求，不截断历史。可用不继承上下文的子代理处理独立任务。
 - **适配 DSH 0.3.0-rc.2 的 SessionData 数据所有权**。同时替换 `Session.log` 与 `SessionData.events`，失效数据层的快照缓存；异步读取、只读 view、后续追加看到相同事件。保留 State Map 和插件投影状态。
 - **修复完整历史 fork 的编码 OOM**。JSONL 后端仍在原来的临时文件／fsync／原子发布与 append 回滚事务里写入，但逐块编码、压缩和写入，普通编码块最多 1 MiB；单个超大事件独立保真写入并计数。不会拼出数百 MiB 的全历史字符串，不截断 seed 或禁止 fork。
 - **修复长运行会话绕过驻留窗口**。明确处于 running 的会话也会把已退出当前 surface、已落盘的旧事件转为按需读取；不再因整个 Agent 活跃而把几十万条历史全部留在内存。
@@ -46,9 +48,9 @@
 
 优先使用识别出的原生 residency 能力；否则在当前安装的微型 detached Session 上验证替换、快照、派生、追加和投影行为，再核对真实实例的精确原型和可写数据槽。派生缓存能力单独验证，失败则不用。不会改 Session 原型或清理未知字段。
 
-当前 fork 经 `SessionData` 的绑定服务创建子数据，不再经过已删除的 `SessionStore.fork/create`。本版仅在经过验证的具体 `sessionData` provider 实例上包装 `createData`：为已识别的懒事件提供去除读取元数据的临时信封，由核心原有严格校验逐事件复制、冻结；不提前物化整份 seed。服务生命周期检查仍在此 hook 之前。最小种子适配器在回收器停止后保留，使已生成的懒事件仍能分叉；升级替换而不叠加。其余创建参数、继承切点、父会话信息及事件顺序不变。
+当前 fork 经 `SessionData` 的绑定服务创建子数据。只包装经过验证的具体 provider 实例的 `createData`。共享要求父会话在线、原生父数据及服务绑定可验证，且该事件与父槽位身份相同。普通共享事件必须是无 getter 的深冻结 JSON，懒视图必须有本插件生成证书和重量，其回读值逐条检查 JSON 和深冻结。其他普通事件在第一次异步等待前用核心函数独立快照并冻结。未知来源及无证书的旧懒视图不能直接共享。保留 `checkSessionLog`、继承标记检查和 surface 重放。服务生命周期在进入包装前和出队后分别检查。升级替换包装，不叠加。
 
-编码适配只包装已识别 JSONL 后端实例的两个编码函数，使用运行时原生 `FileHandle.writeFile(AsyncIterable)`；不替换 `create`、句柄、锁或事务。原子发布前必须写完全部 seed，取消／错误清理与 append 回滚沿用核心实现。插件卸载时恢复原编码函数。fork 仍按核心规则保留完整事件树，插件消除的是全历史字符串和整批压缩拼接的额外峰值。
+编码适配只包装已识别 JSONL 后端实例的两个编码函数，使用运行时原生 `FileHandle.writeFile(AsyncIterable)`。认证的 fork 使用原生 `create` 取得尚未落盘的 pending 句柄，经精确路由和空状态检查后，调用原生 `run('append', ...)` / `persistContiguous`，避免 `append` 对完整 seed 的第二次深复制。**不拆成多次 append，不替换句柄或原型方法**；所有事件在一次原子 materialize 中写完，原生锁、序号、临时文件、fsync、发布及错误释放保持。发布后为子文件建索引并重绑懒视图；这一后置步骤若失败可能留下完整独立 artifact，绝不留下半份 seed。插件卸载恢复原编码函数并停用新共享分叉。
 
 适配新版 Zstd 拼接帧解码行为：按标准帧／block 长度和 checksum 边界逐帧解码，不再依赖 `bytesWritten` 停在第一帧；读取头部不会把下一帧的残片一起解压。空帧处理保留，DSRI v3 索引格式不变；无效／损坏缓存重建，不放宽 seq 连续性与日志重写检查。
 
@@ -80,6 +82,7 @@
 | indexCacheSize / indexCacheMB | 64 / 64 | 索引池条目数／估算字节预算 |
 | hydrationCacheSize / hydrationCacheMB | 256 / 64 | 回读载荷条目／保守字节预算 |
 | pressureMB | 3200 | 高压下优先冷会话并释放插件 I/O／水合缓存，不强制 GC、不突破 active 当前上下文保护 |
+| forkHeadroomMB | 512 | fork 创建前保留的堆余量，至少 64 MiB；认证共享分叉串行，空间不足明确拒绝本次创建而不让 Host 中止 |
 | types | 大载荷类型列表 | 允许懒化的类型；支持 `'*'`，默认保留小型 bookkeeping |
 | logFile / indexCacheDir | 空 | 默认 `$DSH_HOME/logs/session-reaper.jsonl` / `$DSH_HOME/cache/session-reaper-index` |
 | lazyLogFile | 空 | 专门指定回读日志，仅适合定向测试 |
@@ -101,6 +104,7 @@
 - `hydration` / `indexPool`: 独立缓存容量、估算字节和命中统计；gc 始终 false。
 - `compatibility`（loaded 行）：`dataBacked`、`forkCompatible`、`boundedPersistence`、`derivedCache`；不再把“store 没有 fork 方法”误判为 fork 已兼容。
 - `persistenceEncoding`：编码块数、最大块字节数、超过块上限的单事件数。
+- `forkResidency`：active、queued、queuedBytes、reservedBytes、prefixBytes、sharedForks、sharedEvents、copiedPrefixEvents、reboundEvents、fallbackForks、refused、failures、detachLimitMB。核实共享成功应看同一 boot 下 `fork-residency` 的 `complete` 及 `sharedForks` 增量。`shared` 不含独立复制的 `copiedPrefix`，`rebound` 是重绑子文件的懒事件数。`snapshot-fallback` 表示尝试回退，`headroom-refused` 区分 heap、busy、detach-budget。
 
 常见 mode：`active` / `hot`（受保护）、`active-archive`（运行中旧历史归档）、`resident`（无需处理）、`lazy`、`dry-run`、`indexing`、`index-deferred`、`cycle-deferred`、`work-deferred`、`lazy-unavailable`、`residency-api-required`、`persistence-api-required`、`persistence-retained`（尚有不可安全释放的写句柄前缀）、`changed`、`error`。
 
@@ -116,4 +120,10 @@ node test/run-installed.mjs 'D:\DSH NEXT\DSH NEXT.exe' 'D:\DSH NEXT\resources\ap
 
 普通 Node 无法读取 ASAR，安装专用测试会明确 skip；`test:installed` 必须使用当前 Desktop Electron，要求全量零失败、零跳过。覆盖增量预算／unknown、全局高低水位、短会话／活跃上下文保护、运行中 2000 条尾部与历史归档、持续追加及跨周期游标、未落盘重试、日志换代、缓存失效／投影、真实分叉、生命周期以及 spill 策略。离线负载测试与实际部署运行数字见 [0.10.0 验证与上线记录](docs/validation-0.10.0.md)，不把短时测试说成长时间稳定性证明。
 
-0.11 的真实历史隔离测试：对发生 OOM 的会话按原 fork 规则继承 168,516 条事件，逐事件与源日志比较全部相同，子日志另有 1 条继承结束标记；505 个编码块，最大 1,048,573 字节，无超限事件。4 GiB old-space 下采样 heapUsed 峰值约 1,761 MiB、RSS 约 2,171 MiB，完整创建与流式比对约 13.1 秒。源会话只读，测试子日志位于独占临时目录并已清理。另有 452,722,855 字节 Unicode 历史在 256 MiB old-space 下完整写入、逐行校验通过；这些数字分别度量真实事件树和编码工作集，不混为同一负载。
+0.11 的真实历史隔离测试继承 168,516 条事件，4 GiB old-space 下单 fork 采样 heapUsed 峰值约 1,761 MiB。它只把首条事件换为 lazy，未覆盖完整懒父历史、已有 Host 基线和并发 fork；本次事故暴露了这个盲区。另有 452,722,855 字节 Unicode 历史在 256 MiB old-space 下完整写入的测试，只验证编码工作集。
+
+0.12.1 安装版回归 213 项通过、零跳过。覆盖恢复收尾、混合 seed 分离、父文件移除后的子与孙分叉、同一轮并发准入、取消、写盘失败同 ID 重试、复制上限及继承标记校验。`bench/fork-lazy-history.mjs` 在独立临时目录用真实故障日志构建全懒父会话，附加可配置基线并发 fork，逐事件流式比较每份子文件并检查事件总数；源日志只读。
+
+2026-12-15 18:11（北京时间）线上小会话实测：boot `7529ed20`，一次真实继承式子代理 fork 在 89 ms 完成。1,397 条继承事件中共享 1,390 条，独立复制 7 条恢复收尾；`sharedForks=1`、`fallbackForks=0`，下一次采样队列和预约归零。该次 `rebound=0`，大规模懒历史另在独立进程测试。
+
+0.12.1 大历史隔离实测：old-space 1 GiB，附加 256 MiB 常驻基线，水合预算 16 MiB、堆余量 128 MiB。两个并发请求各继承 169,809 条懒事件（单份估重 1,136 MiB），创建阶段最大并发 1，分别耗时 60.5 和 56.2 秒。共享成功 2 次，回退 0 次，子文件共重绑 339,618 条；逐条内容和文件事件总数校验均通过。全程 178.6 秒，采样 heapUsed 峰值约 549 MiB，RSS 峰值约 975 MiB，均含基线。与 0.11 的负载及参数不同，不能直接换算降幅或视为线上内存上限。

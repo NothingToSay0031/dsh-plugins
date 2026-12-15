@@ -12,7 +12,6 @@ import {
   readLegacySettings,
 } from '../compaction/legacy.js';
 import { findPluginRow, createPresetHost } from '../preset-runtime.js';
-import { ROUTING_TOOL_MODULE } from '../preset-routing.js';
 import {
   PROFILE_PATCH_TEXT,
   createFakeCompactionStore,
@@ -148,7 +147,7 @@ test('validateOnly checks without writing, save writes only the plugin store, an
 
   const standard = f.service.definitions.get('standard');
   assert.equal(findPluginRow(standard.plugins, 'tool-result-pruner').disabled, true);
-  assert.equal(findPluginRow(standard.plugins, 'tool-subagent').name, ROUTING_TOOL_MODULE);
+  assert.equal(findPluginRow(standard.plugins, 'tool-subagent').name, '@deepseek-ai/dsh-tool-subagent');
   assert.equal(findPluginRow(standard.plugins, 'compaction-basic').config.maxTokens, 20000);
 
   const same = await f.settings.applyTargets(input);
@@ -169,7 +168,7 @@ test('preset selection applies settings only to checked presets and keeps the re
   assert.equal(findPluginRow(chat.plugins, 'tool-result-pruner'), undefined);
   assert.equal(findPluginRow(chat.plugins, 'tool-subagent').name, '@deepseek-ai/dsh-tool-subagent');
   assert.equal(findPluginRow(chat.plugins, 'compaction-basic').config, undefined);
-  assert.equal(findPluginRow(standard.plugins, 'tool-subagent').name, ROUTING_TOOL_MODULE);
+  assert.equal(findPluginRow(standard.plugins, 'tool-subagent').name, '@deepseek-ai/dsh-tool-subagent');
 });
 
 test('an unchanged save re-registers current upstream names, order, and plugins', async () => {

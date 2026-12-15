@@ -109,7 +109,7 @@ function creationArgs(args, stats) {
  * the wrapper instead of stacking it. The base create still checks service
  * lifetime before this hook can read even one payload getter.
  */
-export function installDataForkCompat(service) {
+export function installDataForkCompat(service, { seedHandler = null } = {}) {
   if (!probeDataForkCompat(service)) return null;
   const target = concrete(service);
   const original = valueOf(Object.getPrototypeOf(target), 'createData');
@@ -117,18 +117,20 @@ export function installDataForkCompat(service) {
   previous?.dispose();
   const stats = { seeds: 0 };
   const wrapper = function (...args) {
-    return Reflect.apply(original, this, creationArgs(args, stats));
+    const next = input => Reflect.apply(original, this, creationArgs(input, stats));
+    return seedHandler ? seedHandler.run(this, args, next) : next(args);
   };
   const record = { wrapper, stats, retired: false, dispose };
   let disposed = false;
   function dispose() {
     if (disposed) return;
     disposed = true;
+    seedHandler?.retire();
     if (valueOf(target, DATA_FORK_COMPAT_SLOT) !== record) return;
     if (valueOf(target, 'createData') === wrapper) delete target.createData;
     delete target[DATA_FORK_COMPAT_SLOT];
   }
-  const retire = () => { record.retired = true; };
+  const retire = () => { record.retired = true; seedHandler?.retire(); seedHandler = null; };
   retire.retire = retire;
   retire.dispose = dispose;
   retire.stats = stats;

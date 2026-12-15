@@ -44,7 +44,7 @@ function fixture({ logs = new Map() } = {}) {
   const ctx = {
     agents: { get: () => undefined, list: () => [] },
     sessions: { get: () => undefined, flush: async () => true },
-    sessionProjections: { stateOf: () => undefined },
+    sessionProjections: {},
     sessionQuery: {
       readTitleSnapshots: async ids => ids.map(sessionId => ({ sessionId, status: 'fulfilled', value: { title: { title: sessionId } } })),
       observeSession: async sessionId => {
