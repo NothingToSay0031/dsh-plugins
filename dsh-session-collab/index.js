@@ -5,10 +5,41 @@ import { domainSpec, receiptProjection, toolSchemas, COLLAB_PROMPT, saveModelsSc
 export const name = 'local-session-collab';
 export const inject = ['agents', 'sessions', 'sessionController', 'sessionQuery', 'sessionProjections', 'workspaceRegistry', 'storageDomain', 'tools', 'systemPrompt', 'llm', 'agentPresets', 'connection', 'sessionTitle'];
 const string = z.string().trim().min(1);
+const isBlankString = value => typeof value === 'string' && value.trim() === '';
+const optionalTopLevelFields = ['target_name', 'target_session_id', 'target_workspace', 'thread_id', 'text', 'request_id', 'digest'];
+const optionalBatchFields = ['target_name', 'target_session_id', 'target_workspace', 'thread_id'];
+const singleMessageFields = ['target_name', 'target_session_id', 'target_workspace', 'thread_id', 'text', 'request_id'];
+/**
+ * Accept the parameter shapes models actually emit without loosening validation:
+ * empty optional strings mean "omitted", an empty batch falls back to a single send,
+ * a non-empty batch wins over stray single-message fields, and an exact session id
+ * wins over a peer name. The input is copied, never mutated.
+ */
+function normalizeCollabSend(raw) {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const input = { ...raw };
+  for (const field of optionalTopLevelFields) if (isBlankString(input[field])) delete input[field];
+  if (Array.isArray(input.batch)) {
+    input.batch = input.batch.map(item => {
+      if (item === null || typeof item !== 'object' || Array.isArray(item)) return item;
+      const normalized = { ...item };
+      for (const field of optionalBatchFields) if (isBlankString(normalized[field])) delete normalized[field];
+      if (typeof normalized.target_name === 'string' && typeof normalized.target_session_id === 'string') delete normalized.target_name;
+      return normalized;
+    });
+    if (input.batch.length === 0) delete input.batch;
+  }
+  if (Array.isArray(input.batch)) {
+    for (const field of singleMessageFields) delete input[field];
+  } else if (typeof input.target_name === 'string' && typeof input.target_session_id === 'string') {
+    delete input.target_name;
+  }
+  return input;
+}
 export const inputs = {
   // `include_blank` is accepted but no longer advertised: blank Sessions never list, and an exact id still addresses them.
   collab_discover: z.object({ query: z.string().max(200).optional(), name: string.max(100).optional(), session_id: string.max(200).optional(), workspace: string.max(1000).optional(), offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(), limit: z.number().int().min(1).max(100).optional(), include_workspaces: z.boolean().optional(), include_blank: z.boolean().optional() }).strict(),
-  collab_send: z.object({ target_name: string.max(100).optional(), target_session_id: string.max(200).optional(), target_workspace: string.max(1000).optional(), thread_id: string.max(200).optional(), text: string.max(16000).optional(), request_id: string.max(160).optional(), digest: string.max(2000).optional(), batch: z.array(z.object({ target_name: string.max(100).optional(), target_session_id: string.max(200).optional(), target_workspace: string.max(1000).optional(), thread_id: string.max(200).optional(), text: string.max(16000), request_id: string.max(160) }).strict()).min(1).max(20).optional() }).strict()
+  collab_send: z.preprocess(normalizeCollabSend, z.object({ target_name: string.max(100).optional(), target_session_id: string.max(200).optional(), target_workspace: string.max(1000).optional(), thread_id: string.max(200).optional(), text: string.max(16000).optional(), request_id: string.max(160).optional(), digest: string.max(2000).optional(), batch: z.array(z.object({ target_name: string.max(100).optional(), target_session_id: string.max(200).optional(), target_workspace: string.max(1000).optional(), thread_id: string.max(200).optional(), text: string.max(16000), request_id: string.max(160) }).strict()).min(1).max(20).optional() }).strict()
     .superRefine((value, ctx) => {
       if (value.batch !== undefined) {
         if (value.text !== undefined || value.request_id !== undefined || value.target_name !== undefined || value.target_session_id !== undefined || value.target_workspace !== undefined || value.thread_id !== undefined) ctx.addIssue({ code: 'custom', path: ['batch'], message: 'batch cannot be combined with single-message fields' });
@@ -17,7 +48,7 @@ export const inputs = {
       }
       if (value.text === undefined || value.request_id === undefined) ctx.addIssue({ code: 'custom', path: ['text'], message: 'text and request_id are required' });
       if ((value.target_name === undefined) === (value.target_session_id === undefined)) ctx.addIssue({ code: 'custom', path: ['target_name'], message: 'Supply exactly one of target_name or target_session_id' });
-    }),
+    })),
 
   collab_reply: z.object({ message_id: string.max(200), text: string.max(16000), request_id: string.max(160) }).strict(),
   collab_history: z.object({ before: string.max(200).optional(), cursor: string.max(200).optional(), after: string.max(200).optional(), limit: z.number().int().min(1).max(50).optional(), thread_id: string.max(200).optional(), peer_session_id: string.max(200).optional(), message_id: string.max(200).optional() }).strict(),

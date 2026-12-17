@@ -10,8 +10,9 @@ DeepSeek Harness（DSH）的独立插件集合。每个插件自包含，不修�
 | [dsh-model-control](dsh-model-control/) | 切换模型自动用最高思考强度；逐回复显示实际模型标签 |
 | [dsh-model-history](dsh-model-history/) | 记录会话最近 200 次模型配置变化 |
 | [dsh-model-prompt-rules](dsh-model-prompt-rules/) | 按模型或提供方匹配规则，在指定位置插入系统提示词 |
-| [dsh-session-collab](dsh-session-collab/) | 独立会话间的自主协作，按任务难度选择模型 |
+| [dsh-session-collab](dsh-session-collab/) | 独立会话间的自主协作，可查询候选并按模型和强度调度 |
 | [dsh-session-reaper](dsh-session-reaper/) | 按软预算回收冷会话载荷与插件可重建缓存 |
+| [dsh-branch-here](dsh-branch-here/) | 从最新已提交事件创建并打开同工作区会话分支 |
 
 ## 通用安装方式
 

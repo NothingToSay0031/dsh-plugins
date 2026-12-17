@@ -311,7 +311,8 @@ window.__ModuleLoader__.load({
           scope.slots.inject('conversation.input.model',()=>scope.slots.register({name:'conversation.input.model',priority:-10,locale:NS,
             inject:sessionId=>{
               const directory=models.directoryFor(sessionId);
-              const available=scope.sessions.subagentAddress(sessionId)===undefined;
+              const address=scope.sessions.subagentAddress(sessionId);
+              const available=address===undefined || address.mode==='continuable';
               return {available,directory:directory.store,load:()=>available?directory.load():Promise.resolve(),select:selection=>available?directory.select(selection):Promise.reject(new Error(t('unavailable')))};
             }},props=>h(Picker,{...props,control,t})));
         });

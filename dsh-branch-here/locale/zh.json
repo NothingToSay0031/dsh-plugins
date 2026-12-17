@@ -1,0 +1,1 @@
+{"meta":{"title":"从此处分支","description":"在输入框“+”菜单选择“从此处分支”，或输入 /fork-here，即可从最新已提交事件创建分支并在原工作区打开。操作使用 DSH Host fork 流程；若已启用 session-reaper，则会执行其内存准入策略。"}}
