@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createLedger, updateLedger, refreshResidency, tailWindow, planGlobalBudget, coldResidency, VIEW_BYTES } from '../budget.mjs';
+import { createLedger, updateLedger, refreshResidency, tailWindow, planGlobalBudget, coldResidency, VIEW_BYTES, noteSubstitution } from '../budget.mjs';
 import { eventBytes, lazyEvent, measureEventBytes } from '../lazy.mjs';
 import { normalizeConfig, Config } from '../config.mjs';
 import { createSliceRunner } from '../scheduler.mjs';
@@ -39,6 +39,74 @@ test('lazy prefix accounting falls but derived/projected aliases are never count
   finish(refreshResidency(entry, session, known([0, 1], [1, 2])));
   assert.equal(entry.residentBytes, bytes / 10 + 8997 * VIEW_BYTES + 3 * entry.weights[0]);
   assert.equal(entry.pinnedBytes, entry.weights[0] * 3);
+});
+
+test('mixed substitution, rebinding, truncation and pin changes match full reconciliation', () => {
+  const { session, entry } = setup(750);
+  finish(refreshResidency(entry, session, known()));
+  for (let round = 0; round < 70; round++) {
+    if (round === 41) session.log.length = 400;
+    if (round === 55) session.log = Array.from({ length: 700 }, (_, i) => event(i, 150));
+    session.log.push(event(session.log.length, round));
+    finish(updateLedger(entry, session));
+    for (let j = 0; j < 22; j++) {
+      const seq = (round * 83 + j * 7) % session.log.length;
+      const previous = session.log[seq];
+      session.log[seq] = { __lazy: true, __bytes: entry.weights[seq], seq };
+      noteSubstitution(entry, seq, previous);
+    }
+    const pins = [round, 2 * round, 3 * round];
+    const cap = round % 7 === 1 ? null : known(pins.slice(1), pins.slice(0, 2));
+    assert.ok(finish(refreshResidency(entry, session, cap)));
+    let bytes = 0, count = 0, pinned = 0;
+    for (const item of session.log) {
+      const size = entry.weights[item.seq];
+      if (!item.__lazy) bytes += size;
+      else {
+        count++;
+        if (!cap || pins.includes(item.seq)) { pinned += size; bytes += Math.max(size, VIEW_BYTES); }
+        else bytes += VIEW_BYTES;
+      }
+    }
+    assert.deepEqual([entry.residentBytes, entry.lazyEvents, entry.pinnedBytes], [bytes, count, pinned]);
+  }
+});
+
+test('unaccounted replacements force a rescan and cancellation cannot publish partial pins', () => {
+  const { session, entry } = setup();
+  finish(refreshResidency(entry, session, known()));
+  session.log[0] = { __lazy: true };
+  entry.residencyRevision = 1;
+  const pins = known(Array.from({ length: 300 }, (_, i) => i));
+  let valid = true;
+  const change = refreshResidency(entry, session, pins, () => valid);
+  while (change.next().value === 'residency') {}
+  valid = false;
+  assert.equal(finish(change), false);
+  assert.equal(entry.pinned.size, 0);
+  finish(refreshResidency(entry, session, pins));
+  assert.equal(entry.pinnedBytes, entry.weights[0]);
+  assert.equal(entry.lazyEvents, 1);
+  session.log = session.log.slice();
+  assert.equal(finish(refreshResidency(entry, session, pins)), false);
+});
+
+test('one cold prediction is reused only with matching policy, tail and pin generation', () => {
+  const { session, entry } = setup();
+  finish(refreshResidency(entry, session, known()));
+  const predict = (from = 990, drop = false) => coldResidency(entry, from, '*', drop);
+  const initial = finish(predict());
+  assert.deepEqual(predict().next(), { done: true, value: initial });
+  assert.notEqual(finish(predict(970)), initial);
+  finish(refreshResidency(entry, session, known([0], [1])));
+  assert.equal(finish(predict()), initial + 2 * (entry.weights[0] - VIEW_BYTES));
+  assert.equal(finish(predict(990, true)), initial + entry.weights[0] - VIEW_BYTES);
+  let live = true;
+  const cancelled = coldResidency(entry, 900, '*', true, () => live);
+  assert.equal(cancelled.next().done, false);
+  live = false;
+  assert.equal(finish(cancelled), entry.residentBytes);
+  assert.equal(predict(900, true).next().done, false);
 });
 
 test('unknown accessors stay uncalled and the budget cannot claim completeness', () => {

@@ -283,8 +283,9 @@ window.__ModuleLoader__.load({
           const usable = availablePresets
             .filter(preset => !preset.broken || preset.upstream)
             .map(preset => preset.id);
+          const usableIds = new Set(usable);
           const saved = Array.isArray(data.selectedPresets)
-            ? data.selectedPresets.filter(id => usable.includes(id))
+            ? data.selectedPresets.filter(id => usableIds.has(id))
             : [];
           setSelectedPresets(saved.length > 0 ? saved : usable);
           setRows((data.models || []).map(model => ({
@@ -334,11 +335,12 @@ window.__ModuleLoader__.load({
         retainTokens: number(global.retainTokens), headroomTokens: number(global.headroomTokens),
         summarizerMaxTokens: global.summarizerUnlimited === true ? 'model' : number(global.summarizerMaxTokens),
       });
-      const serialized = JSON.stringify(body());
-      React.useEffect(() => { if (snapshot && !loading && baseline.current === null) baseline.current = serialized; }, [snapshot, loading, serialized]);
+      React.useEffect(() => {
+        if (snapshot && !loading && baseline.current === null) baseline.current = JSON.stringify(body());
+      }, [snapshot, loading, rows, global, selectedPresets]);
       const reload = () => {
         if (props.saving || loading) return;
-        if (baseline.current !== null && baseline.current !== serialized) setConfirmReload(true);
+        if (baseline.current !== null && baseline.current !== JSON.stringify(body())) setConfirmReload(true);
         else void load();
       };
       useSaveState(props.onSaveState, { collect: body, accept: async data => {
@@ -370,6 +372,14 @@ window.__ModuleLoader__.load({
         );
       }
 
+      const selectedIds = new Set(selectedPresets);
+      const modelNames = new Map();
+      if (result?.models?.length) {
+        for (const model of snapshot?.models || []) {
+          const key = subagentRouteKey(model.provider, model.model);
+          if (!modelNames.has(key)) modelNames.set(key, model.name);
+        }
+      }
       return h('div', { style: { ...styles.page, height: 'auto', overflow: 'visible', padding: 0 } },
         h('fieldset', { disabled: !!props.saving || loading || confirmReload, style: { border: 0, padding: 0, margin: 0, minWidth: 0 } },
         h('div', { style: styles.content },
@@ -405,7 +415,7 @@ window.__ModuleLoader__.load({
                 h('input', {
                   type: 'checkbox',
                   disabled: preset.managed === false || (Boolean(preset.broken) && !preset.upstream),
-                  checked: selectedPresets.includes(preset.id),
+                  checked: selectedIds.has(preset.id),
                   onChange: () => togglePreset(preset.id),
                 }),
                 ' ',
@@ -438,7 +448,7 @@ window.__ModuleLoader__.load({
                 ),
               ),
               h('tbody', null,
-                rows.map((row, index) => h('tr', { key: `${row.provider}/${row.model}` },
+                rows.map((row, index) => h('tr', { key: subagentRouteKey(row.provider, row.model) },
                   h('td', { style: styles.td },
                     h('div', { style: styles.modelName }, `${row.name || row.model} · ${row.providerName || row.provider}`),
                   ),
@@ -533,8 +543,8 @@ window.__ModuleLoader__.load({
                 ),
               ),
               h('tbody', null,
-                (result.models || []).map(row => h('tr', { key: `${row.provider}/${row.model}` },
-                  h('td', { style: styles.td }, `${snapshot?.models?.find(model => model.provider === row.provider && model.model === row.model)?.name || row.model} · ${row.providerName || row.provider}`),
+                (result.models || []).map(row => h('tr', { key: subagentRouteKey(row.provider, row.model) },
+                  h('td', { style: styles.td }, `${modelNames.get(subagentRouteKey(row.provider, row.model)) || row.model} · ${row.providerName || row.provider}`),
                   h('td', { style: styles.td }, row.targetTokens.toLocaleString()),
                   h('td', { style: styles.td }, row.actualTokens.toLocaleString()),
                 )),

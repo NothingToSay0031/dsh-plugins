@@ -4,9 +4,10 @@ import { isAbsolute, join } from 'node:path';
 import { getHeapStatistics } from 'node:v8';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { types } from 'node:util';
-import { eventBytes, lazyEvent, makeEventGuard, ownsLazyEvent } from './lazy.mjs';
-import { modernSession, persistedDataClass, dataResidencyFor } from './sessiondata-residency.mjs';
+import { borrowEnvelope, eventBytes, lazyEvent, makeEventGuard, ownsLazyEvent } from './lazy.mjs';
+import { modernSession, persistedDataClass, dataResidencyFor, forkSurface } from './sessiondata-residency.mjs';
 import { probeBoundedPersistence, BOUNDED_PERSISTENCE_SLOT } from './bounded-persistence.mjs';
+import { warmStates } from './state-warmup.mjs';
 
 const MB = 1048576;
 // A single unusual slot must never turn a large fork into an unbounded detach.
@@ -19,6 +20,27 @@ const plain = o => o !== null && typeof o === 'object' && !types.isProxy(o)
   && [Object.prototype, null].includes(Object.getPrototypeOf(o));
 const array = o => Array.isArray(o) && !types.isProxy(o) && Object.getPrototypeOf(o) === Array.prototype;
 const immutable = new WeakSet();
+
+// rc.3 accepts [absoluteIndex, event] pairs. Probe the actual positional check
+// before using it in chunks. The inherited cut is relative to each returned array.
+function entriesAt(offset, batch) {
+  return { *entries() {
+    for (let i = 0; i < batch.length; i++) yield [offset + i, batch[i]];
+  } };
+}
+
+function canSlice(api) {
+  try {
+    const validate = Function.prototype.toString.call(api.validateSessionLog);
+    if (!validate.includes('checkSessionLog(') || !validate.includes('replaySurfaceEvents(checked.events, log, new SurfaceManager(')) return false;
+    const header = api.buildSessionHeader('__reaper_fork_probe__', { isSeeded: true });
+    const marker = Object.freeze({ type: 'session/end-seed', seq: 7, time: 0, data: Object.freeze({ inherited: true }) });
+    const check = start => api.checkSessionLog(header.id, header, entriesAt(start, [marker]), 0, 'shared-frozen');
+    if (check(7).events[0] !== marker || !forkSurface([])) return false;
+    try { check(8); } catch (error) { return /expected 8/.test(error.message); }
+  } catch {}
+  return false;
+}
 
 /** Descriptor-only proof: never mistake a frozen envelope with mutable children for a frozen tree. */
 function frozenJson(root, cache = false) {
@@ -88,6 +110,7 @@ function hostApi() {
     const require = createRequire(anchor);
     return { ...require('@deepseek-ai/dsh-session'),
       ...require('@deepseek-ai/dsh-session-store'),
+      buildForkCreation: require('@deepseek-ai/dsh-session-data').buildForkCreation,
       appendInheritedSeedMarker: require('@deepseek-ai/dsh-session-data').appendInheritedSeedMarker,
       isJson: require('@deepseek-ai/dsh-util-values').isJsonValue,
       snapshot: require('@deepseek-ai/dsh-util-values').snapshotJsonValue,
@@ -117,10 +140,78 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
     return null;
   }
   let liveSessions = sessions, getHandle = handleForFile, emit = record, retired = false;
-  const stats = { active: 0, queued: 0, maxActive: 0, sharedForks: 0, sharedEvents: 0,
+  const sliced = canSlice(api);
+  const stats = { sliced, tailScans: 0, active: 0, queued: 0, maxActive: 0, sharedForks: 0, sharedEvents: 0,
     reboundEvents: 0, copiedPrefixEvents: 0, fallbackForks: 0, refused: 0, failures: 0,
     reservedBytes: 0, queuedBytes: 0, prefixBytes: 0, detachLimitMB: MAX_DETACH / MB };
   const queue = [];
+  const bound = new Map();
+  const nativeFork = persistedDataClass.prototype.fork;
+  const canTrim = sliced && typeof nativeFork === 'function' && typeof api.buildForkCreation === 'function'
+    && nativeFork.toString().includes('buildForkCreation(this, childId, options)')
+    && nativeFork.toString().includes('this.service.create(header, creation)')
+    && api.buildForkCreation.toString().includes('seed: buildForkSeed(events, at)')
+    && api.buildForkSeed?.toString().includes('prefix.concat(openTurnClosers(prefix,')
+    && api.ToolCallRecovery?.prototype.observe?.toString().includes('case "step/end":');
+
+  // Native recovery forgets pending calls at step/end and resets all state at
+  // turn boundaries. Replay just that suffix with the original absolute seqs.
+  // The child always receives the untouched full prefix. No await before capture.
+  function prepare(data, childId, options) {
+    const at = value(options, 'at');
+    if (!Number.isSafeInteger(at) || at < 1 || at >= data.events.length) return null;
+    const events = data.snapshotEvents();
+    let stepEnd = -1, turn = -1;
+    for (let i = at; i >= 0; i--) {
+      const type = value(events[i], 'type');
+      if (typeof type !== 'string') return null;
+      if (type === 'turn/start' || type === 'turn/end') { turn = i; break; }
+      if (type === 'step/end' && stepEnd < 0) stepEnd = i;
+    }
+    if (turn < 0) return null;
+    const closed = events[turn].type === 'turn/end';
+    const tail = closed ? [events[turn]] : stepEnd < 0 ? events.slice(turn, at + 1)
+      : [events[turn]].concat(events.slice(stepEnd, at + 1));
+    // Keep native boundary, header, timestamp, persisted cut and synthetic
+    // closer semantics. Only the recovery input to buildForkSeed is shortened.
+    const input = { length: events.length, [at]: events[at], slice(start, end) {
+      if (start !== 0 || end !== at + 1) throw new Error('Unsupported recovery slice');
+      return tail.slice();
+    } };
+    const creation = api.buildForkCreation({ header: data.header, persistedEventCount: data.persistedEventCount,
+      snapshotEvents: () => input }, childId, options);
+    const extra = creation.options.seed.slice(tail.length);
+    if (extra[0]?.seq !== at + 1 || extra[0].type !== 'session/end-seed' || extra[0].data?.inherited !== true) {
+      throw new Error('Unexpected fork recovery marker');
+    }
+    creation.options.seed = events.slice(0, at + 1).concat(extra);
+    stats.tailScans++;
+    return creation;
+  }
+  async function fork(childId, options) {
+    const session = !retired && liveSessions?.get(this.header.id);
+    if (session && value(session, 'data') === this && dataResidencyFor(session) && plain(options)) {
+      const creation = prepare(this, childId, options);
+      if (creation) return this.service.create(creation.header, creation.options);
+    }
+    return nativeFork.call(this, childId, options);
+  }
+  function unbind(session) {
+    const data = value(session, 'data');
+    if (data && value(data, 'fork') === fork) delete data.fork;
+    if (bound.get(session.id)?.deref() === data) bound.delete(session.id);
+  }
+  function bind(session) {
+    if (!canTrim || retired || !dataResidencyFor(session)) return false;
+    const data = value(session, 'data');
+    if (Object.getPrototypeOf(data) !== persistedDataClass.prototype || concrete(data.service) !== target
+      || !Object.isExtensible(data) || Object.hasOwn(data, 'fork') || data.fork !== nativeFork) return false;
+    const previous = bound.get(session.id)?.deref();
+    if (previous && value(previous, 'fork') === fork) delete previous.fork;
+    Object.defineProperty(data, 'fork', { value: fork, writable: true, configurable: true });
+    bound.set(session.id, new WeakRef(data));
+    return true;
+  }
   const headroom = (cfg.forkHeadroomMB ?? 512) * MB;
   const notify = row => { try { emit({ event: 'fork-residency', ...row }); } catch {} };
   function refuse(needed, reason = 'heap') {
@@ -231,6 +322,91 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
       signal: value(options, 'signal') };
   }
 
+  async function validate(owner, plan, timing) {
+    const { header, events, cut, signal } = plan;
+    const log = { header, events, inheritedEventCount: cut };
+    const budget = cfg.sliceBudgetMs ?? 8, count = cfg.eventsPerSlice ?? 128;
+    const resume = async () => {
+      await yieldTurn();
+      signal?.throwIfAborted();
+      if (retired) throw new Error('Fork residency retired during validation; retry after the plugin reload');
+      owner.assertLive(header.id);
+    };
+    const started = performance.now();
+    const projections = owner.ctx.get('sessions')?.messageProjections ?? [];
+    const accept = sliced && forkSurface(projections);
+    if (!accept) {
+      const checked = api.checkSessionLog(header.id, header, events, cut, 'shared-frozen');
+      api.appendInheritedSeedMarker(checked);
+      for (const seq of plan.rebind) prove({ ...checked.events[seq] });
+      api.validateSessionLog(header, checked.events, cut, 'shared-frozen', projections);
+      timing.validationMs = performance.now() - started;
+      return checked;
+    }
+    function prove(envelope) {
+      if (!api.isJson(envelope) || !Object.values(envelope).every(item => frozenJson(item))) {
+        throw new TypeError('Fork lazy payload must be a lossless deeply immutable JSON event');
+      }
+    }
+    // Capture already proved the seeded header, contiguous positions and cut.
+    // Keep every prefix chunk entirely inherited. Check the real marker at
+    // suffix offset 0 and reject duplicates even across subsequent chunks.
+    api.appendInheritedSeedMarker(log);
+    // Older plugin generations put even the scalar marker behind a getter.
+    // Recover it from the envelope already read for validation, with no second
+    // read during rebind. The original parent view remains untouched.
+    plan.appendMarkers = new Uint8Array(events.length);
+    let start = performance.now(), n = 0, replayMs = 0;
+    timing.reusedForReplay = 0;
+    for (let i = 0; i < events.length;) {
+      const offset = i, batch = [];
+      const end = Math.min(i + Math.min(count - n, 32), i < cut ? cut : events.length);
+      do {
+        const event = events[i++];
+        if (ownsLazyEvent(event)) {
+          const envelope = borrowEnvelope(event);
+          prove(envelope);
+          if (envelope.surfaceOp === 'append') plan.appendMarkers[i - 1] = 1;
+          batch.push(Object.freeze(envelope));
+        } else batch.push(event);
+      } while (i < end && performance.now() - start < budget);
+      const checked = api.checkSessionLog(header.id, header, entriesAt(offset, batch), offset < cut ? batch.length : 0, 'shared-frozen');
+      if (checked.events.length !== batch.length) throw new Error('Incomplete fork validation');
+      if (offset > cut && batch.some(event => event.type === 'session/end-seed' && event.data.inherited === true)) {
+        throw new Error('session inherited event count must identify the final inherited marker');
+      }
+      // Reuse this bounded batch before its decoded payloads leave memory.
+      // A custom projection still receives its original event and prior views.
+      let replay = performance.now();
+      for (let j = 0; j < batch.length; j++) {
+        const original = events[offset + j], event = batch[j];
+        if (event !== original && !projections.some(p => p.type === event.type)) {
+          accept(event, original);
+          timing.reusedForReplay++;
+        } else accept(original);
+        const now = performance.now();
+        if (now - start >= budget && j + 1 < batch.length) {
+          replayMs += now - replay;
+          timing.maxValidationSliceMs = Math.max(timing.maxValidationSliceMs, now - start);
+          timing.validationSlices++;
+          await resume(); start = replay = performance.now();
+        }
+      }
+      replayMs += performance.now() - replay;
+      n += batch.length;
+      const elapsed = performance.now() - start;
+      if (elapsed >= budget || n >= count || i === events.length) {
+        timing.maxValidationSliceMs = Math.max(timing.maxValidationSliceMs, elapsed);
+        timing.validationSlices++;
+        await resume(); start = performance.now(); n = 0;
+      }
+    }
+    timing.validationMs = performance.now() - started;
+    timing.surfaceMs = replayMs;
+    timing.checkAndFreezeMs = timing.validationMs - replayMs;
+    return log;
+  }
+
   async function create(owner, plan) {
     const started = Date.now();
     const { header, events, cut, signal } = plan;
@@ -243,17 +419,8 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
     notify({ stage: 'start', id: header.id, events: events.length, prefixMB: plan.prefixBytes / MB,
       copiedPrefix: plan.copiedPrefix, copiedMB: plan.copiedBytes / MB,
       reservedMB: needed / MB, heapMB: usage().heapUsed / MB });
-    const log = api.checkSessionLog(header.id, header, events, cut, 'shared-frozen');
-    api.appendInheritedSeedMarker(log);
-    // Prove accessor payloads too, one borrowed event at a time. Keep no decoded
-    // event array: the bounded hydration LRU owns these temporary trees.
-    for (const seq of plan.rebind) {
-      const envelope = { ...log.events[seq] };
-      if (!api.isJson(envelope) || !Object.values(envelope).every(item => frozenJson(item))) {
-        throw new TypeError('Fork lazy payload must be a lossless deeply immutable JSON event');
-      }
-    }
-    api.validateSessionLog(log.header, log.events, log.inheritedEventCount, 'shared-frozen', owner.ctx.get('sessions')?.messageProjections);
+    const timing = { captureMs: plan.captureMs, validationSlices: 0, maxValidationSliceMs: 0 };
+    const log = await validate(owner, plan, timing);
     signal?.throwIfAborted(); owner.assertLive(header.id);
     const store = owner.ctx.get('sessionPersistence');
     if (concrete(store) !== backend) throw new Error('Fork persistence changed while queued; retry with the current provider');
@@ -262,6 +429,7 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
     // create(parentSource) would call handle.append -> snapshotJsonValue on the
     // WHOLE batch again. Create only the pending handle, then feed our proven
     // immutable batch to its exact native serialized durable-append body.
+    const persistStart = performance.now();
     const handle = await store.create(log.header, { inheritedEventCount: log.inheritedEventCount,
       ...(signal ? { signal } : {}) });
     try {
@@ -288,8 +456,11 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
       }
       await handle.run('append', async () => {
         signal?.throwIfAborted();
+        if (retired || !value(backend, BOUNDED_PERSISTENCE_SLOT)) throw new Error('Fork encoder retired before publication');
         await handle.persistContiguous(log.events);
       });
+      timing.persistMs = performance.now() - persistStart;
+      const indexStart = performance.now();
       // The transaction has committed. Cancellation after this point retains
       // the core's successful complete-commit semantics, not a false rollback.
       if (plan.rebind.length) {
@@ -299,22 +470,32 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
         for (;;) {
           const scan = pool.use(reader, index => {
             if (index.scanState() === 'rewound') throw new Error('Fork artifact changed during index build');
-            return index.advance(cfg.indexBudgetMs ?? 8);
+            return index.advance(Math.min(cfg.indexBudgetMs ?? 8, cfg.sliceBudgetMs ?? 8));
           });
           if (scan.complete) break;
           if (scan.blocked || scan.added === 0) throw new Error('Committed fork artifact cannot be indexed completely');
           await yieldTurn();
         }
         // Child events must no longer depend on the parent's file or reader.
-        for (const seq of plan.rebind) log.events[seq] = Object.freeze(lazyEvent(log.events[seq], seq, reader.hydrate));
+        let start = performance.now(), n = 0;
+        for (const seq of plan.rebind) {
+          log.events[seq] = Object.freeze(lazyEvent(log.events[seq], seq, reader.hydrate, plan.appendMarkers?.[seq] === 1));
+          if (++n >= (cfg.eventsPerSlice ?? 128) || performance.now() - start >= (cfg.sliceBudgetMs ?? 8)) {
+            await yieldTurn(); start = performance.now(); n = 0;
+          }
+        }
         pool.use(reader, index => index.saveCache());
       }
+      timing.indexAndRebindMs = performance.now() - indexStart;
       const child = new persistedDataClass(log, owner, { handle, storedCount: log.events.length });
+      if (sliced && plan.rebind.length) {
+        timing.warmup = await warmStates(target, child, cfg, () => !retired && !signal?.aborted);
+      }
       stats.sharedForks++; stats.sharedEvents += cut - plan.copiedPrefix; stats.reboundEvents += plan.rebind.length;
       stats.copiedPrefixEvents += plan.copiedPrefix;
       notify({ stage: 'complete', id: header.id, events: child.seq, rebound: plan.rebind.length,
         shared: cut - plan.copiedPrefix, copiedPrefix: plan.copiedPrefix, sharedForks: stats.sharedForks,
-        elapsedMs: Date.now() - started, heapMB: usage().heapUsed / MB });
+        timing, elapsedMs: Date.now() - started, heapMB: usage().heapUsed / MB });
       return child;
     } catch (error) {
       try { await handle.close(); }
@@ -324,12 +505,14 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
   }
 
   return {
-    stats,
+    stats, bind, unbind,
     run(owner, args, next) {
       const options = args[1];
       if (!plain(options) || !value(options, 'parentSource') || !array(value(options, 'seed'))) return next(args);
       value(options, 'signal')?.throwIfAborted();
+      const started = performance.now();
       const plan = capture(args[0], options);
+      plan.captureMs = performance.now() - started;
       if (!plan.declined) return enqueue(() => create(owner, plan), plan.signal, plan.queued, plan.needed);
       // Unknown/old-generation seeds preserve native detach semantics. Preflight
       // the ORIGINAL weight, not the much smaller post-reap resident estimate.
@@ -355,6 +538,13 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
       try { return Promise.resolve(next(args)).finally(release); }
       catch (error) { release(); throw error; }
     },
-    retire() { retired = true; liveSessions = null; getHandle = null; emit = () => {}; },
+    retire() {
+      retired = true; liveSessions = null; getHandle = null; emit = () => {};
+      for (const ref of bound.values()) {
+        const data = ref.deref();
+        if (data && value(data, 'fork') === fork) delete data.fork;
+      }
+      bound.clear();
+    },
   };
 }

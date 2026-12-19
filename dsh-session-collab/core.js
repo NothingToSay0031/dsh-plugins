@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute, win32 } from 'node:path';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { PROJECTION, receiptFold, routeKey, saveModelsSchema, validateCapability, allowedEffortsFor, highestReasoningEffort } from './contracts.js';
 
 export class CollabError extends Error {
@@ -30,6 +31,24 @@ const HISTORY_PREVIEW_CHARS = 240;
 const HISTORY_MAX_LIMIT = 50;
 /** How long a negative acceptance result is trusted before the log is read again. */
 const EVIDENCE_TTL_MS = 60000;
+
+// Preserve the live projection's exact order and eviction semantics. Bound
+// time as well as event count because some payloads are lazy disk reads.
+async function foldEvidence(events, signal, shutdown) {
+  let state = { receipts: {} };
+  const end = events.length;
+  let since = performance.now(), count = 0;
+  for (let i = 0; i < end; i++) {
+    if (i in events) state = receiptFold(state, events[i]);
+    if (++count === 2048 || ((count & 15) === 0 && performance.now() - since >= 4)) {
+      if (i + 1 === end) break;
+      await yieldTurn();
+      signal?.throwIfAborted(); shutdown.throwIfAborted();
+      since = performance.now(); count = 0;
+    }
+  }
+  return state;
+}
 
 /** Counting semaphore that hands its slot straight to the next waiter. */
 class Semaphore {
@@ -157,11 +176,10 @@ export class Collaboration {
    * old implicit "highest supported level" rule. A V1 allow-list migrates the same way.
    */
   async initialize() {
-    const catalog = await this.catalog(true);
     await this.serial('settings', async () => {
       const stored = this.settings();
       if (stored.version === 3) return;
-      const routes = stored.version === 1 ? (stored.modelsConfigured ? stored.allowedModels : catalog) : stored.active;
+      const routes = stored.version === 1 ? (stored.modelsConfigured ? stored.allowedModels : await this.catalog(true)) : stored.active;
       const unique = [...new Map(routes.map(route => [routeKey(route), { provider: route.provider, model: route.model }])).values()];
       const candidates = [];
       for (const route of unique) {
@@ -336,10 +354,11 @@ export class Collaboration {
     return target;
   }
   /** All persisted independent Sessions that are not loaded; never wake them for discovery. */
-  async closedRows() {
+  async closedRows(sessionId) {
     if (!this.ctx.sessionQuery || typeof this.ctx.sessionQuery.listSessions !== 'function') return [];
     const records = await this.ctx.sessionQuery.listSessions();
-    const closed = records.filter(record => record.header?.origin !== 'subagent' && !this.ctx.agents.get(record.header.id) && !this.archived(record.header.id))
+    const closed = records.filter(record => (sessionId === undefined || record.header.id === sessionId)
+      && record.header.origin !== 'subagent' && !this.ctx.agents.get(record.header.id) && !this.archived(record.header.id))
       .sort((left, right) => right.header.createdAt - left.header.createdAt || left.header.id.localeCompare(right.header.id));
     if (!closed.length) return [];
     // Keep title observations bounded even when the history contains thousands of Sessions.
@@ -347,10 +366,13 @@ export class Collaboration {
     for (let offset = 0; offset < closed.length; offset += MAX_LOG_READS) {
       for (const [id, title] of await this.namesFor(closed.slice(offset, offset + MAX_LOG_READS).map(record => record.header.id))) names.set(id, title);
     }
-    const workspaces = this.ctx.workspaceRegistry.list();
+    const membership = new Map();
+    for (const workspace of this.ctx.workspaceRegistry.list()) {
+      for (const id of workspace.sessionIds) if (!membership.has(id)) membership.set(id, workspace);
+    }
     return closed.map(record => {
       const cwd = record.header.cwd ?? '';
-      const match = workspaces.find(row => row.sessionIds.includes(record.header.id));
+      const match = membership.get(record.header.id);
       return { sessionId: record.header.id, name: names.get(record.header.id) || '未命名会话', workspaceId: match?.id ?? null, workspaceTitle: match?.title ?? '', workspacePath: match?.path ?? '', cwd, status: 'closed' };
     });
   }
@@ -360,7 +382,7 @@ export class Collaboration {
   }
   /** Closed Sessions matched by exact id, without depending on a readable title. */
   async closedCandidateById(sessionId) {
-    return (await this.closedRows()).find(row => row.sessionId === sessionId);
+    return (await this.closedRows(sessionId))[0];
   }
   workspaceRows() { return this.ctx.workspaceRegistry.list().map(w => ({ id: w.id, title: w.title, path: w.path })); }
   routingRows() {
@@ -651,34 +673,47 @@ export class Collaboration {
     return { ...clone(record), ...(evidence ? { evidence: clone(evidence) } : {}), sessionMessageId: record.message.id, accepted: record.state === 'accepted', admitted: evidence?.admittedSeq != null };
   }
   /**
-   * Read one target Session log and collect the acceptance evidence of every
-   * record that targets it. One log serves all of its records, and the result
-   * is remembered so a later call does not read the log again.
+   * Observe a target once. Hold its lease until the final slice, then release
+   * the observation and semaphore before doing any asynchronous record writes.
    */
-  async readEvidenceFor(sessionId, records) {
-    const found = new Map();
+  async observeReceipts(sessionId, signal) {
     await this.logReads.acquire();
     try {
+      signal?.throwIfAborted(); this.shutdown.signal.throwIfAborted();
       let observation;
       try {
         observation = await this.ctx.sessionQuery.observeSession(sessionId, { projectionMode: 'none' });
       } catch {
-        return found; // No evidence never turns an uncertain delivery into a failure.
+        return null; // Unavailable logs do not prove a delivery failed.
       }
       try {
-        const folded = observation.events.reduce(receiptFold, { receipts: {} });
-        for (const record of records) {
-          const evidence = folded.receipts[record.message.id];
-          if (!evidence) { this.evidence.set(record.id, { evidence: null, at: Date.now() }); continue; }
-          found.set(record.id, evidence);
-          this.evidence.set(record.id, { evidence, at: Date.now() });
-          await this.persistEvidence(record.id, evidence);
-        }
+        signal?.throwIfAborted(); this.shutdown.signal.throwIfAborted();
+        return await foldEvidence(observation.events, signal, this.shutdown.signal);
       } finally {
         observation[Symbol.dispose]();
       }
     } finally {
       this.logReads.release();
+    }
+  }
+  async readEvidenceFor(sessionId, records, signal, batchReads) {
+    const found = new Map();
+    // One immutable observation per cold target and batch. Share only the
+    // bounded receipt table after disposal, never the observation or its log.
+    let read = batchReads?.get(sessionId);
+    if (!read) {
+      read = this.observeReceipts(sessionId, signal);
+      batchReads?.set(sessionId, read);
+    }
+    const folded = await read;
+    signal?.throwIfAborted(); this.shutdown.signal.throwIfAborted();
+    if (!folded) return found;
+    for (const record of records) {
+      const evidence = folded.receipts[record.message.id];
+      this.evidence.set(record.id, { evidence: evidence ?? null, at: Date.now() });
+      if (!evidence) continue;
+      found.set(record.id, evidence);
+      await this.persistEvidence(record.id, evidence);
     }
     return found;
   }
@@ -736,10 +771,10 @@ export class Collaboration {
     }
     for (const record of stale) this.evidence.delete(record.id);
   }
-  async receipt(record) {
+  async receipt(record, signal, batchReads) {
     if (record.kind !== 'send') return clone(record);
     if (!this.ctx.sessions.get(record.to) && this.evidenceStale(record)) {
-      await this.readEvidenceFor(record.to, [record]);
+      await this.readEvidenceFor(record.to, [record], signal, batchReads);
     }
     return this.shape(record);
   }
@@ -816,6 +851,7 @@ export class Collaboration {
     }
     if (budget > 16000) fail('INVALID_INPUT', 'Total batch body and digest budget must not exceed 16000 characters');
     return this.serial(`sender:${agent.id}`, async () => {
+      const batchReads = new Map();
       const resultError = (entry, error) => { results[entry.index] = { request_id: entry.item.request_id, status: 'rejected', code: error.code ?? 'COLLAB_ERROR', error: String(error.message ?? error).slice(0, 300) }; };
       for (const entries of grouped.values()) {
         this.assertLive(agent); signal?.throwIfAborted();
@@ -830,7 +866,7 @@ export class Collaboration {
             if (existing) {
               if (existing.fingerprint !== fingerprint) fail('IDEMPOTENCY_CONFLICT', 'The request_id already belongs to different content or targeting parameters');
               try {
-                results[entry.index] = { request_id: item.request_id, ...this.sendResult(await this.reconcile(existing)) };
+                results[entry.index] = { request_id: item.request_id, ...this.sendResult(await this.reconcile(existing, signal, batchReads)) };
               } catch (error) {
                 // A receipt read/write failure cannot undo an earlier delivery.
                 results[entry.index] = { request_id: item.request_id, ...this.sendResult(existing), error: String(error.message ?? error).slice(0, 300) };
@@ -840,6 +876,7 @@ export class Collaboration {
             } else { seen.set(id, true); fresh.push({ ...entry, id, body, fingerprint }); }
           } catch (error) { resultError(entry, error); }
         }
+        signal?.throwIfAborted(); this.shutdown.signal.throwIfAborted();
         if (!fresh.length) continue;
         let records = [], resolution, inserted = false;
         try {
@@ -898,7 +935,7 @@ export class Collaboration {
       if (existing) {
         const expected = existing.targetSelector ? fingerprint : hash({ targetId: targetSelector.sessionId, body, replyTo: original?.id ?? null });
         if (existing.fingerprint !== expected) fail('IDEMPOTENCY_CONFLICT', 'The request_id already belongs to different content or targeting parameters');
-        return this.sendResult(await this.reconcile(existing));
+        return this.sendResult(await this.reconcile(existing, signal));
       }
       this.limit(agent);
       let resolution;
@@ -940,14 +977,16 @@ export class Collaboration {
       return this.sendResult(record);
     });
   }
-  async reconcile(record) {
-    const result = await this.receipt(record);
-    if (['accepted', 'created', 'rejected'].includes(record.state)) return result;
+  async reconcile(record, signal, batchReads) {
+    // Send retries return only the durable status. Explicit receipt and reply
+    // checks still consult their projection or the closed Session's log.
+    if (['accepted', 'created', 'rejected'].includes(record.state)) return record;
+    const result = await this.receipt(record, signal, batchReads);
     if (record.kind === 'send' && result.evidence) {
       const session = this.ctx.sessions.get(record.to);
       if (session) { try { if (!(await this.ctx.sessions.flush(session))) return result; } catch { return result; } }
       const next = { ...record, state: 'accepted', evidence: result.evidence, updatedAt: Date.now() };
-      await this.requests.put(record.id, next); return this.receipt(next);
+      await this.requests.put(record.id, next); return next;
     }
     return result; // No blind re-execution after an uncertain outcome.
   }
@@ -955,7 +994,7 @@ export class Collaboration {
     this.assertLive(agent);
     const original = this.requests.get(text(input.message_id, 'message_id', 200));
     if (!original || original.kind !== 'send' || original.to !== agent.id) fail('NOT_RECIPIENT', 'Only the receiving Session can reply to this message');
-    const receipt = await this.receipt(original);
+    const receipt = await this.receipt(original, signal);
     if (!receipt.accepted && !receipt.evidence) fail('NOT_ACCEPTED', 'The original message has no acceptance evidence');
     return this.send(agent, input, signal, original);
   }

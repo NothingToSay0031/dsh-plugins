@@ -147,6 +147,88 @@ test('unrecognized result formats pass through without guesses or dropped fields
   assert.deepEqual(f.reads, []);
 });
 
+test('capacity envelope passes through without name resolution or cold reads', async t => {
+  const f = fixture(t);
+  let resolutions = 0;
+  f.ctx.subagents.resolveName = async () => { resolutions++; };
+  const value = { running: 1, limit: 128, agents: [row('lead'), ...Array.from({ length: 1000 }, (_, i) => row(String(i)))] };
+  assert.equal((await f.run(value)).value, value);
+  assert.equal(resolutions, 0);
+  assert.equal(f.reads.length, 0);
+});
+
+function coldFixture(t, size) {
+  const entries = Array.from({ length: size }, (_, i) => row(`child-${i}`));
+  const documents = new Map(entries.map(({ name }) => [name, {
+    source: 'prepared', revision: 'r1', header: { id: name, createdAt: now - 48 * hour },
+    inheritedEventCount: 0, events: [event(0, 'turn/end', now - 25 * hour)],
+  }]));
+  const f = fixture(t, documents);
+  const sessions = new Map();
+  const stats = [];
+  const persistence = { identity: Symbol(), async stat(id, { signal }) {
+    signal.throwIfAborted(); stats.push(id);
+    const { header, revision } = documents.get(id);
+    return { header, revision };
+  } };
+  f.ctx.get = key => ({ sessions, sessionPersistence: persistence })[key];
+  return { ...f, entries, documents, sessions, persistence, stats };
+}
+
+test('128 cold members reuse only unchanged revisions, replace providers, and honor new activity', async t => {
+  const f = coldFixture(t, 128);
+  assert.deepEqual((await f.run(f.entries)).value, []);
+  assert.equal(f.reads.length, 128);
+  assert.deepEqual((await f.run(f.entries)).value, []);
+  assert.equal(f.stats.length, 256);
+  assert.equal(f.reads.length, 128);
+  const changed = f.documents.get('child-4');
+  changed.revision = 'r2';
+  changed.events.push(event(1, 'turn/end', now));
+  assert.deepEqual((await f.run(f.entries)).value, [f.entries[4]]);
+  assert.equal(f.reads.length, 129);
+  f.persistence.identity = Symbol();
+  assert.deepEqual((await f.run(f.entries)).value, [f.entries[4]]);
+  assert.equal(f.reads.length, 257);
+  assert.deepEqual(f.released, f.reads);
+});
+
+test('activity cache is bounded and expiration is recomputed even on a hit', async t => {
+  const f = coldFixture(t, 513);
+  f.documents.get('child-512').events.push(event(1, 'step/end', now - 24 * hour));
+  assert.deepEqual((await f.run(f.entries)).value, [f.entries[512]]);
+  Date.now.mock.mockImplementation(() => now + 1);
+  assert.deepEqual((await f.run([f.entries[512], f.entries[0]])).value, []);
+  assert.deepEqual(f.stats.slice(-2), ['child-512', 'child-0']);
+  assert.equal(f.reads.length, 514);
+});
+
+test('attachment or wake during revision lookup takes precedence over an expired cached time', async t => {
+  const f = coldFixture(t, 2);
+  await f.run(f.entries);
+  const stat = f.persistence.stat;
+  f.persistence.stat = async (id, options) => {
+    if (id === 'child-0') {
+      f.sessions.set(id, { header: { createdAt: now - 48 * hour } });
+      const doc = f.documents.get(id);
+      doc.source = 'live'; doc.events.push(event(1, 'step/start', now));
+    } else f.live.set(id, { status: 'running' });
+    return stat(id, options);
+  };
+  assert.deepEqual((await f.run(f.entries)).value, f.entries);
+  assert.equal(f.reads.length, 3);
+  assert.equal(f.warnings.length, 0);
+});
+
+test('recent live and cold headers need no full observations', async t => {
+  const f = coldFixture(t, 128);
+  for (const doc of f.documents.values()) doc.header.createdAt = now - hour;
+  f.sessions.set('child-0', { header: { createdAt: now - 24 * hour } });
+  assert.equal((await f.run(f.entries)).value, f.entries);
+  assert.equal(f.reads.length, 0);
+  assert.equal(f.stats.length, 127);
+});
+
 test('configuration is validated; custom threshold changes filtering', async t => {
   assert.deepEqual(Config.parse({}), { inactiveHours: 24, finishedJobHours: 6 });
   for (const inactiveHours of [0, -1, Infinity, '24']) assert.throws(() => Config.parse({ inactiveHours }));

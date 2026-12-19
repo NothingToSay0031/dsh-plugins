@@ -64,6 +64,26 @@ test('an invalid stored regular expression does not break assembly', () => {
   assert.equal(matches(rule({ match: 'regex', pattern: '([' }), { model: 'gpt-5', provider: 'p' }), false);
 });
 
+test('cached predicates follow edits and never cache the route or disabled state', () => {
+  const current = rule({ pattern: '^GPT', match: 'regex' });
+  const target = { model: 'gpt-5', provider: 'demo' };
+  assert.equal(matches(current, target), true);
+  assert.equal(matches(current, { ...target, model: 'other' }), false);
+  current.ignoreCase = false;
+  assert.equal(matches(current, target), false);
+  current.pattern = '[';
+  assert.equal(matches(current, target), false);
+  assert.equal(matches(current, target), false);
+  current.pattern = '^gpt';
+  assert.equal(matches(current, target), true);
+  current.match = 'prefix';
+  assert.equal(matches(current, target), false);
+  current.pattern = 'demo'; current.field = 'provider';
+  assert.equal(matches(current, target), true);
+  current.enabled = false;
+  assert.equal(matches(current, target), false);
+});
+
 test('every named point lands strictly next to its anchor', () => {
   // Half a step keeps the text between the anchor's own section and the next one.
   assert.equal(sectionOrderFor(rule({ position: 'afterPersona' }), 0, anchors), 0.5);

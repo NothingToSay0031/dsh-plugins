@@ -112,7 +112,13 @@ export function receiptFold(state, event) {
     const old = receipts[message.id];
     const entry = { acceptedSeq: old?.acceptedSeq ?? event.seq, admittedSeq: event.type === 'user/message' ? event.seq : (old?.admittedSeq ?? null) };
     if (old?.acceptedSeq === entry.acceptedSeq && old?.admittedSeq === entry.admittedSeq) continue;
-    if (ids === null) ids = RECEIPT_ORDER.get(receipts) ?? Object.keys(receipts);
+    if (ids === null) {
+      ids = RECEIPT_ORDER.get(receipts);
+      if (!ids) {
+        ids = Object.keys(receipts);
+        RECEIPT_ORDER.set(receipts, ids);
+      }
+    }
     if (!Object.hasOwn(receipts, message.id)) ids.push(message.id);
     receipts[message.id] = entry;
     changed = true;

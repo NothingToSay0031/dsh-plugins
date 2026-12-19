@@ -11,6 +11,8 @@ import { createRequire } from 'node:module';
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import { types } from 'node:util';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
+import { borrowEnvelope, ownsLazyEvent } from './lazy.mjs';
 
 export const BOUNDED_PERSISTENCE_SLOT = Symbol.for('dsh-session-reaper.bounded-persistence.v1');
 export const DEFAULT_ENCODING_BATCH_BYTES = 1024 * 1024;
@@ -81,7 +83,8 @@ export function probeBoundedPersistence(service) {
  * indivisible JSON event larger than the cap is encoded alone, losslessly; stats
  * report that explicit exception. No whole-log string or compressed concat exists.
  */
-export function installBoundedPersistence(service, { maxBatchBytes = DEFAULT_ENCODING_BATCH_BYTES } = {}) {
+export function installBoundedPersistence(service, { maxBatchBytes = DEFAULT_ENCODING_BATCH_BYTES,
+  sliceBudgetMs = 8, eventsPerSlice = 128 } = {}) {
   if (!Number.isSafeInteger(maxBatchBytes) || maxBatchBytes < 1024) {
     throw new TypeError('maxBatchBytes must be a safe integer of at least 1024');
   }
@@ -94,25 +97,33 @@ export function installBoundedPersistence(service, { maxBatchBytes = DEFAULT_ENC
   const stats = { batches: 0, maxBatchBytes: 0, oversizedEvents: 0 };
 
   async function* batches(events) {
-    let start = 0;
+    let batch = [], start = performance.now(), n = 0;
     let bytes = 0;
     for (let index = 0; index < events.length; index += 1) {
+      // Borrow the payload once for sizing and the native encoder. Otherwise a
+      // frame larger than the hydration LRU reads the whole batch twice.
+      const source = events[index];
+      const event = ownsLazyEvent(source) ? borrowEnvelope(source) : source;
       // Use the backend's own current-format codec, not an approximation of JSON size.
-      const size = Buffer.byteLength(JSON.stringify(encodeEvent(events[index])), 'utf8') + 1;
-      if (index > start && bytes + size > maxBatchBytes) {
+      const size = Buffer.byteLength(JSON.stringify(encodeEvent(event)), 'utf8') + 1;
+      if (batch.length && bytes + size > maxBatchBytes) {
         stats.batches += 1;
         stats.maxBatchBytes = Math.max(stats.maxBatchBytes, bytes);
-        yield await eventBatch.call(target, events.slice(start, index));
-        start = index;
+        yield await eventBatch.call(target, batch);
+        batch = []; start = performance.now(); n = 0;
         bytes = 0;
       }
+      batch.push(event);
       if (size > maxBatchBytes) stats.oversizedEvents += 1;
       bytes += size;
+      if (++n >= eventsPerSlice || performance.now() - start >= sliceBudgetMs) {
+        await yieldTurn(); start = performance.now(); n = 0;
+      }
     }
-    if (start < events.length) {
+    if (batch.length) {
       stats.batches += 1;
       stats.maxBatchBytes = Math.max(stats.maxBatchBytes, bytes);
-      yield await eventBatch.call(target, events.slice(start));
+      yield await eventBatch.call(target, batch);
     }
   }
 

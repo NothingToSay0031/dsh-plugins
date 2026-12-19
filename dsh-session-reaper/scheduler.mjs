@@ -16,13 +16,20 @@ export function createSliceRunner({ budgetMs = 8, maxSteps = 64, current = () =>
     scheduled = null;
     if (closed || !current()) { cancel(); return; }
     const started = now();
+    let previous = started;
     let complete = false, result, failure;
     try {
       for (let steps = 0; steps < maxSteps; steps++) {
         if (closed || !current()) { cancel(); return; }
         const next = iterator.next();
+        const end = now();
+        if (end - previous > stats.maxStepMs) {
+          stats.maxStepMs = end - previous;
+          stats.maxStepStage = next.done ? 'finish' : typeof next.value === 'string' ? next.value : 'other';
+        }
+        previous = end;
         if (next.done) { complete = true; result = next.value; break; }
-        if (now() - started >= budgetMs) break;
+        if (end - started >= budgetMs) break;
       }
     } catch (error) { failure = error; complete = true; }
     const elapsed = now() - started;
@@ -40,7 +47,7 @@ export function createSliceRunner({ budgetMs = 8, maxSteps = 64, current = () =>
   return {
     start(factory) {
       if (closed || iterator !== null || !current()) return false;
-      stats = { started: now(), slices: 0, workMs: 0, maxSliceMs: 0, overruns: 0 };
+      stats = { started: now(), slices: 0, workMs: 0, maxSliceMs: 0, maxStepMs: 0, maxStepStage: null, overruns: 0 };
       try { iterator = factory(); scheduled = schedule(pump); }
       catch (error) { cancel(); try { onError(error, stats); } catch {} return false; }
       return true;

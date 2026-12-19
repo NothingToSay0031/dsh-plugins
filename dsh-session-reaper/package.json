@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-session-reaper",
-  "version": "0.12.1",
+  "version": "0.15.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -13,6 +13,8 @@
   "files": [
     "index.js",
     "runtime.mjs",
+    "directory.mjs",
+    "switch-history.mjs",
     "budget.mjs",
     "scheduler.mjs",
     "config.mjs",
@@ -20,6 +22,7 @@
     "fork-compat.mjs",
     "data-fork-compat.mjs",
     "fork-residency.mjs",
+    "state-warmup.mjs",
     "bounded-persistence.mjs",
     "sessiondata-residency.mjs",
     "lazy.mjs",

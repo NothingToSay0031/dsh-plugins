@@ -52,10 +52,11 @@ try {
   finally { lines.close(); decoder.destroy(); input.destroy(); }
   const inherited = shape.markers.filter(marker => marker.inherited).at(-1)?.seq ?? 0;
   setHydrationLimit(128, 16 * 1048576);
+  const types = process.env.DSH_BENCH_TYPES ? new Set(process.env.DSH_BENCH_TYPES.split(',')) : null;
   const events = new Array(shape.count);
   for (let seq = 0; seq < shape.count; seq++) {
     const event = reader.hydrate(seq);
-    events[seq] = Object.freeze(lazyEvent(event, seq, reader.hydrate));
+    events[seq] = !types || types.has(event.type) ? Object.freeze(lazyEvent(event, seq, reader.hydrate)) : event;
     if ((seq & 511) === 511) { sample(); await yieldTurn(); }
   }
   const backend = new JsonlSessionPersistence(ctx, { root, compression: 'zstd' });
@@ -70,6 +71,7 @@ try {
     cfg, pool, record: row => { sample(); console.log(JSON.stringify(row)); } });
   assert.ok(handler);
   compat = installDataForkCompat(service, { seedHandler: handler });
+  assert.ok(handler.bind(parent));
   // Keep an unrelated live JS working set to exercise admission with a loaded Host.
   const baselineMB = Number(process.env.DSH_BENCH_BASELINE_MB ?? 256);
   baseline = Array.from({ length: baselineMB }, (_, i) => new Array(131072).fill(i + 0.125));
@@ -79,12 +81,31 @@ try {
   while (at >= 0 && parent.log[at].type !== 'turn/end') at--;
   assert.ok(at >= 0);
   const forks = Number(process.env.DSH_BENCH_FORKS ?? 2);
-  children = await Promise.all(Array.from({ length: forks }, (_, i) => parent.readonlyView().fork(`bench-child-${i}`, {
-    at, meta: { parentSession: id, origin: 'subagent', delegationDepth: 1 },
-  })));
+  // Isolate admission + fork, excluding parent restore and child verification.
+  const delays = [], forkStart = performance.now();
+  let last = forkStart;
+  function heartbeat() {
+    const now = performance.now();
+    delays.push(Math.max(0, now - last - 10));
+    last = now;
+  }
+  const pulse = setInterval(heartbeat, 10);
+  try {
+    children = await Promise.all(Array.from({ length: forks }, (_, i) => parent.readonlyView().fork(`bench-child-${i}`, {
+      at, meta: { parentSession: id, origin: 'subagent', delegationDepth: 1 },
+    })));
+  } finally {
+    clearInterval(pulse);
+    heartbeat(); // Include a blocked final segment even if its timer never fired.
+    delays.sort((a, b) => a - b);
+    console.log(JSON.stringify({ phase: 'fork', wallMs: Math.round(last - forkStart), samples: delays.length,
+      p99DelayMs: delays[Math.ceil(delays.length * 0.99) - 1], worstDelayMs: delays.at(-1) }));
+  }
   assert.equal(handler.stats.sharedForks, forks);
+  assert.equal(handler.stats.tailScans, forks);
   assert.equal(handler.stats.fallbackForks, 0);
-  assert.equal(handler.stats.reboundEvents, (at + 1) * forks);
+  const lazyCount = events.slice(0, at + 1).filter(event => event.__lazy === true).length;
+  assert.equal(handler.stats.reboundEvents, lazyCount * forks);
   assert.equal(handler.stats.maxActive, 1);
   assert.equal(handler.stats.queuedBytes + handler.stats.reservedBytes, 0);
   // Each child is independently durable. Compare every inherited event without

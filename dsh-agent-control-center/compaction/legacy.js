@@ -5,7 +5,7 @@
 
 import { readFile } from 'node:fs/promises';
 import { compactionConfigSchema } from './settings-store.js';
-import { currentPresetRow, parseDocuments } from './patch-document.js';
+import { parseDocuments } from './patch-document.js';
 import { MANAGED_PRESET_IDS, findCompactionConfig } from '../preset-runtime.js';
 
 export const LEGACY_MARKER = '# Managed by 代理调度台 (Agent Control Center), Compaction targets page.';
@@ -23,8 +23,27 @@ async function readText(file) {
 }
 
 function legacyRowsInLayer(text, layer) {
-  if (!text.trim()) return [];
   const docs = parseDocuments(text, { allowEmpty: true });
+  // Still validate the whole YAML document, even when no migration is needed.
+  if (!docs.length || !text.includes(LEGACY_MARKER)) return [];
+
+  // Index the same exact headers and top-level boundaries as findPresetRowRange.
+  // Walking backwards retains the first occurrence of a duplicate header and
+  // tells us whether a marker belongs to this row without copying every row.
+  const lines = text.split('\n');
+  const ranges = new Map();
+  let end = lines.length, marked = false;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line.includes(LEGACY_MARKER)) marked = true;
+    const header = line.trim();
+    if (header.startsWith('- id: preset-')) {
+      if (marked) ranges.set(header, { start: i, end });
+      else ranges.delete(header);
+    }
+    if (line.startsWith('- ')) { end = i; marked = false; }
+  }
+
   const rows = [];
   for (const doc of docs) {
     if (!isRecord(doc) || typeof doc.id !== 'string' || !doc.id.startsWith('preset-')) continue;
@@ -32,9 +51,9 @@ function legacyRowsInLayer(text, layer) {
     const presetId = typeof doc.config?.id === 'string' && doc.config.id.trim()
       ? doc.config.id.trim()
       : rowPresetId;
-    const row = currentPresetRow(text, rowPresetId);
-    if (!row || !row.text.includes(LEGACY_MARKER)) continue;
-    const entry = parseDocuments(row.text)[0];
+    const row = ranges.get(`- id: preset-${rowPresetId}`);
+    if (!row) continue;
+    const entry = parseDocuments(lines.slice(row.start, row.end).join('\n'))[0];
     rows.push({ presetId, layer, rowId: doc.id, entry });
   }
   return rows;

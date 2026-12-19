@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { createLedger, updateLedger, refreshResidency, tailWindow, planGlobalBudget, coldResidency } from './budget.mjs';
+import { createLedger, updateLedger, refreshResidency, tailWindow, planGlobalBudget, coldResidency, noteSubstitution } from './budget.mjs';
 import { createSliceRunner } from './scheduler.mjs';
 import { createLogIndexPool, createRetiredIndexCache } from './index-pool.mjs';
 import { clearHydration, createTelemetryWriter, hydrationStats, makeEventGuard, setHydrationLimit, substituteLog, surfaceFloor } from './lazy.mjs';
@@ -15,6 +15,9 @@ import { installForkCompat } from './fork-compat.mjs';
 import { installDataForkCompat } from './data-fork-compat.mjs';
 import { installBoundedPersistence } from './bounded-persistence.mjs';
 import { createForkSeedHandler } from './fork-residency.mjs';
+import { installRestoreWarmup } from './state-warmup.mjs';
+import { installDirectory } from './directory.mjs';
+import { installSwitchReads } from './switch-history.mjs';
 
 const KEY = Symbol.for('dsh-session-reaper.governor.v1');
 const original = service => service?.[Symbol.for('cordis.original')] ?? service;
@@ -91,13 +94,31 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
   try { dataService = original(ctx.get('sessionData')); } catch {}
   try { persistence = original(ctx.get('sessionPersistence')); } catch {}
   const dataBacked = verifyDataSession(Session);
-  const uninstallBounded = persistence && !cfg.dryRun ? installBoundedPersistence(persistence) : null;
+  const uninstallBounded = persistence && !cfg.dryRun ? installBoundedPersistence(persistence, {
+    sliceBudgetMs: cfg.sliceBudgetMs, eventsPerSlice: cfg.eventsPerSlice }) : null;
+  let uninstallDirectory, uninstallSwitch;
+  if (!cfg.dryRun) {
+    try { uninstallDirectory = installDirectory(persistence, row => { if (current()) record(row); }); } catch {}
+    try {
+      if (ctx.inject) ctx.inject(['sessionQuery'], child => {
+        if (stopped) return;
+        const stop = installSwitchReads(original(child.get('sessionQuery')));
+        if (stop) {
+          uninstallSwitch = stop;
+          child.effect(() => () => { stop(); if (uninstallSwitch === stop) uninstallSwitch = null; });
+        }
+      });
+      else uninstallSwitch = installSwitchReads(original(ctx.get('sessionQuery')));
+    } catch {}
+  }
   setHydrationLimit(cfg.hydrationCacheSize, cfg.hydrationCacheMB * 1048576);
   let uninstallLazyOpen = null;
   const handlesByFile = new Map();
   const forkSeeds = dataService && !cfg.dryRun ? createForkSeedHandler({ service: dataService,
     sessions, persistence, cfg, pool, handleForFile, record, usage }) : null;
   const uninstallForkCompat = dataService ? installDataForkCompat(dataService, { seedHandler: forkSeeds }) : installForkCompat(sessions, { Session });
+  const uninstallWarmup = forkSeeds && uninstallForkCompat && forkSeeds.stats.sliced
+    ? installRestoreWarmup(dataService, cfg, current, record) : null;
   // New stores have no fork method: absence is no longer evidence of compatibility.
   // Offline fake stores without a data service retain their explicit test-only route.
   const forkReady = typeof uninstallForkCompat === 'function'
@@ -127,6 +148,7 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     if (!entry || entry.ref.deref() !== session) {
       entry = createLedger(session, now(), opened);
       records.set(id, entry);
+      if (uninstallForkCompat) forkSeeds?.bind(session);
     }
     return entry;
   }
@@ -149,6 +171,7 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
   on('session/created', session => { if (Array.isArray(own(session, 'log'))) seen(session); });
   on('session/disposed', session => {
     const id = String(session.id);
+    forkSeeds?.unbind(session);
     if (records.get(id)?.ref.deref() === session) records.delete(id);
     hot.delete(id);
     // Handles already held by lazy events stay readable; the lookup cache need not retain them.
@@ -218,6 +241,11 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     }
     const beforeResident = entry.residentBytes;
     const counters = { touched: 0, pending: 0, failures: 0, scanned: 0, droppedDerived: 0 };
+    const replaceEvent = (seq, previous, view) => {
+      if (!cap.replace(seq, previous, view)) return false;
+      noteSubstitution(entry, seq, previous);
+      return true;
+    };
     let cursor = Math.min(entry.decidedThrough, keepFrom), retry = keepFrom;
     let indexComplete = false, scanBlocked = false;
     const revision = entry.revision;
@@ -238,15 +266,16 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
       if (runner.workMs() >= cfg.maxCycleWorkMs) return { ...row, ...counters, mode: 'work-deferred' };
       if (!unchanged()) return { ...row, ...counters, mode: 'changed' };
       const status = pool.use(handle, index => {
-        if (index.scanState() === 'rewound') { pool.invalidate(handle); return 'rewound'; }
-        if (index.scanState() === 'advance') {
+        const scan = index.scanState();
+        if (scan === 'rewound') { pool.invalidate(handle); return 'rewound'; }
+        if (scan === 'advance') {
           const result = index.advance(Math.min(cfg.indexBudgetMs, cfg.sliceBudgetMs));
           scanBlocked = result.blocked;
         }
         indexComplete = index.complete;
         return indexComplete || scanBlocked ? 'ready' : 'indexing';
       });
-      yield;
+      yield 'index';
       if (status === 'rewound') { entry.decidedThrough = 0; handles.delete(session); return { ...row, mode: 'index-rewound' }; }
       if (status === 'ready') break;
     }
@@ -259,6 +288,7 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     // can retain opened events. Release only a verified unchanged durable prefix.
     const storageResidency = uninstallBounded?.releaseResidency?.(entry.id);
     if (storageResidency?.primedRetained) return { ...row, keepFrom, mode: 'persistence-retained', storageResidency };
+    yield 'storage';
     while (cursor < keepFrom) {
       if (runner.workMs() >= cfg.maxCycleWorkMs) break;
       if (!unchanged()) {
@@ -268,7 +298,7 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
       const end = Math.min(cursor + cfg.eventsPerSlice, keepFrom);
       pool.use(handle, index => {
         const output = substituteLog(log, index, { from: cursor, keepFrom: end,
-          types: cfg.types, hydrate: handle.hydrate, replaceEvent: cap.replace,
+          types: cfg.types, hydrate: handle.hydrate, replaceEvent,
           skipSeq: active ? activeBoundary.head : -1 });
         // A successful batch returns its end, not a retry point. Latching that end would keep
         // rescanning the first batch forever instead of advancing across quota-limited cycles.
@@ -281,11 +311,10 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
       // Drop only after a complete synchronous batch. No async reader can interleave this commit.
       if (cold && cfg.dropDerived && cap.cacheInfo?.()?.derivedMessages > 0
         && cap.dropDerived?.(log, seq)) counters.droppedDerived++;
-      if (counters.touched > 0) entry.residencyRevision = (entry.residencyRevision ?? 0) + 1;
       cycle.scannedBytes += entry.prefix[end] - entry.prefix[cursor];
       cursor = end;
       entry.decidedThrough = Math.min(retry, cursor);
-      yield;
+      yield 'substitute';
       if (cycle.scannedBytes >= cfg.maxReapMBPerCycle * 1048576) break;
     }
     // A reader can refill a derived cache without appending. Re-drop it when this cold pass sees it.
@@ -356,7 +385,7 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
         floor, floorClamped: floor !== null && capped > floor,
         floorTrimmed: floor !== null && warm.from > floor,
         ...state, mode: state.running ? 'active' : state.protected ? 'hot' : 'resident' });
-      yield;
+      yield 'session';
     }
     const budgetBytes = cfg.globalResidentMB * 1048576;
     const targetBytes = budgetBytes * cfg.globalTargetRatio;
@@ -392,7 +421,7 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
         if (output.touched > 0 || output.droppedDerived > 0) state.sessions++;
       }
       catch (error) { perSession.push({ ...row, mode: 'error', error: String(error?.message ?? error) }); }
-      yield;
+      yield 'reap-finish';
     }
     if (pressure && !cfg.dryRun) { clearHydration(); pool.trimIdle?.(); }
     const after = usage();
@@ -423,6 +452,8 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
         selected: plan.selected.size },
       underPressure: pressure, hydration: hydrationStats(), indexPool: pool.stats(),
       persistenceEncoding: uninstallBounded ? { ...uninstallBounded.stats } : null,
+      directory: uninstallDirectory ? { ...uninstallDirectory.stats } : null,
+      switchReads: uninstallSwitch ? { ...uninstallSwitch.stats } : null,
       forkResidency: forkSeeds ? { ...forkSeeds.stats } : null,
       skippedTicks, elapsedMs: now() - started };
   }
@@ -453,6 +484,9 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     try { stopTimer?.(); } catch {}
     for (const dispose of listeners) try { dispose?.(); } catch {}
     try { uninstallLazyOpen?.(); } catch {}
+    try { uninstallWarmup?.(); } catch {}
+    try { uninstallSwitch?.(); } catch {}
+    try { uninstallDirectory?.(); } catch {}
     // Residual lazy events outlive the plugin. Retire the context-free seed adapter without
     // removing it; the next generation replaces it, just like the service-owned lazy reader.
     try { uninstallForkCompat?.(); } catch {}
@@ -463,6 +497,11 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     records.clear(); handlesByFile.clear(); hot.clear();
   }
   sessions[KEY] = { token, stop };
+  if (uninstallDirectory) {
+    // Desktop/Web only. A cold header table can be populated while the client
+    // loads. Never block Cordis initialization or start an agent for this.
+    try { ctx.inject?.(['sessionController'], () => { if (current()) void uninstallDirectory.preload(); }); } catch {}
+  }
   ctx.effect(() => () => { stop(); return writer.flush(); });
   if (typeof ctx.interval === 'function') stopTimer = ctx.interval(() => { try { tick(); } catch (error) { record({ event: 'tick-error', error: String(error) }); } }, cfg.intervalMs);
   else {
@@ -471,7 +510,8 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
   }
   record({ event: 'loaded', name: 'local-session-reaper', config: cfg, compatibility: { legacyResolved: !!Session,
     dataBacked, forkCompatible: forkReady, boundedPersistence: !!uninstallBounded,
-    forkResidency: !!forkSeeds,
+    forkResidency: !!forkSeeds, restoreWarmup: !!uninstallWarmup,
+    directory: !!uninstallDirectory, switchReads: !!uninstallSwitch,
     derivedCache: verifyDerivedCacheSession(Session) }, logFile,
     forcedGc: false, governor: true, liveProtection: !!agents,
     ignoredConfigKeys: cfg.ignoredKeys ?? [] });

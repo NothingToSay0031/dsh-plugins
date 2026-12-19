@@ -42,7 +42,7 @@ const probe = `
   console.log(JSON.stringify({ node: process.version, electron: process.versions.electron, sessionBehaviorVerified: true }));
 `;
 process.stdout.write(run(['--input-type=module', '-e', probe]));
-const output = run(['--test', '--test-timeout=60000', '--test-reporter=tap', 'test/*.test.mjs']);
+const output = run(['--test', '--test-concurrency=1', '--test-timeout=60000', '--test-reporter=tap', 'test/*.test.mjs']);
 const stats = Object.fromEntries([...output.matchAll(/^# (tests|pass|fail|cancelled|skipped|todo) ([0-9]+)\r?$/gm)]
   .map(([, key, value]) => [key, Number(value)]));
 if (!(stats.tests > 0 && stats.pass === stats.tests && stats.fail + stats.cancelled + stats.skipped + stats.todo === 0)) {

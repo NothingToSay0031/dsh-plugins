@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-session-collab",
-  "version": "2.6.0",
+  "version": "2.6.1",
   "private": true,
   "type": "module",
   "description": "Autonomous peer Session collaboration with user-configured candidate models and allowed reasoning efforts for DeepSeek Harness.",

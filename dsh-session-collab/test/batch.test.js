@@ -7,6 +7,54 @@ const batch = () => ({ digest: 'shared summary', batch: [
   { target_session_id: 'b', text: 'two', request_id: 'group-two' },
 ] });
 
+test('settled single and batch retries skip closed logs while checking request identity', async () => {
+  const f = fixture();
+  const args = { target_session_id: 'b', text: 'one', request_id: 'retry' };
+  const first = await f.service.send(f.a, args);
+  const sent = await f.service.send(f.a, batch());
+  const second = f.requests.get(sent.items[1].id);
+  await f.requests.put(second.id, { ...second, state: 'rejected', error: 'rejected before relay' });
+  await f.b.dispose();
+  let reads = 0;
+  f.ctx.sessionQuery.observeSession = async () => { reads++; throw Error('unexpected cold open'); };
+  assert.deepEqual(await f.service.send(f.a, args), first);
+  await assert.rejects(f.service.send(f.a, { ...args, text: 'changed' }), error => error.code === 'IDEMPOTENCY_CONFLICT');
+  const retried = await f.service.send(f.a, batch());
+  assert.deepEqual(retried.items[0], sent.items[0]);
+  assert.equal(retried.items[1].status, 'rejected');
+  assert.equal(retried.items[1].error, 'rejected before relay');
+  assert.equal(reads, 0);
+  assert.equal(f.emitted.length, 2);
+  await f.service.receipt(second);
+  assert.equal(reads, 1, 'explicit evidence lookup still checks the log');
+});
+
+test('uncertain batch retries observe each closed target once and never steer again', async () => {
+  const f = fixture();
+  f.ctx.sessions.flush = async () => false;
+  const args = { batch: Array.from({ length: 20 }, (_, i) => ({ target_session_id: 'b', text: `message ${i}`, request_id: `retry-${i}` })) };
+  const first = await f.service.send(f.a, args);
+  const events = f.b.session.snapshotEvents();
+  await f.b.dispose();
+  let reads = 0, disposals = 0;
+  f.ctx.sessionQuery.observeSession = async () => {
+    if (++reads === 1) throw Error('unavailable');
+    return { events, [Symbol.dispose]() { disposals++; } };
+  };
+  const unknown = await f.service.send(f.a, args);
+  assert.deepEqual(unknown, first);
+  assert.equal(reads, 1);
+  const confirmed = await f.service.send(f.a, args);
+  assert.equal(reads, 2);
+  assert.equal(disposals, 1);
+  assert.equal(f.emitted.length, 1);
+  for (const [i, item] of confirmed.items.entries()) {
+    assert.equal(item.status, 'accepted');
+    assert.equal(item.id, first.items[i].id);
+    assert.deepEqual(f.requests.get(item.id).evidence, { acceptedSeq: 0, admittedSeq: null });
+  }
+});
+
 test('one exact batch target gets one relay/flush and independent ids, receipts and replies', async () => {
   const f = fixture(), args = batch();
   const result = await f.service.send(f.a, args);

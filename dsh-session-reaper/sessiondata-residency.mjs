@@ -206,6 +206,31 @@ export function verifyDataSession(Session = modernSession) {
 
 export function resolveDataSession() { return verifyDataSession(modernSession) ? modernSession : null; }
 
+// Use an empty, detached Session to obtain the installed incremental validator.
+// Only its private scratch log advances. No live session or projection cache is mutated.
+export function forkSurface(projections) {
+  if (!verifyDataSession()) return null;
+  const scratch = slots(probeSession(projections), modernSession);
+  if (!scratch || scratch.log.length || typeof scratch.manager.validateNext !== 'function'
+    || scratch.manager.projections !== projections) return null;
+  return (event, original = event) => {
+    const index = scratch.log.length;
+    try {
+      scratch.manager.validateNext(event);
+      scratch.log.push(event);
+      if (event !== original) {
+        // Commit the pending native plan while its exact candidate is still
+        // present. Later projection reads must see only the lightweight view.
+        void scratch.manager.nodes;
+        scratch.log[index] = original;
+      }
+    }
+    catch (error) {
+      throw new Error(`invalid seed event at index ${index}: ${error instanceof Error ? error.message : 'invalid surface metadata'}`);
+    }
+  };
+}
+
 export function dataResidencyFor(session, Session = modernSession) {
   if (!verifyDataSession(Session) || !slots(session, Session)) return null;
   return {

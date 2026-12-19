@@ -125,7 +125,6 @@ window.__ModuleLoader__.load({
 .lmc-dot:disabled::before{opacity:.4}
 .lmc-dot:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:0;border-radius:8px}.lmc-help{color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.6;margin:5px 0 10px;overflow-wrap:anywhere}
 .lmc-error{color:var(--dsw-alias-state-error-primary);font-size:12px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;margin:7px 0}.lmc-notice{font-size:13px;line-height:1.6;margin:10px 0;color:var(--dsw-alias-label-secondary)}
-.lmc-badge{order:1;flex:none;display:inline-flex;align-items:center;gap:4px;max-width:100%;font-size:11px;line-height:20px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 5px;border:1px solid var(--dsw-alias-border-l1);border-radius:5px;vertical-align:middle}
 .lmc-page{box-sizing:border-box;width:100%;height:100%;overflow:auto;color:var(--dsw-alias-label-primary);padding:calc(var(--dsh-frame-top-clearance,24px) + 10px) 28px 36px;padding-left:max(28px,var(--dsh-frame-leading-clearance,0px));font-size:13px;line-height:1.5}
 .lmc-config{height:auto;max-height:75vh;padding:12px}.lmc-page-inner{max-width:980px;margin:0 auto}.lmc-page h1{font-size:23px;line-height:1.4;font-weight:600;margin:0 0 6px}.lmc-page h2{font-size:16px;font-weight:600;margin:0 0 12px}
 .lmc-section{padding:20px 0;border-bottom:1px solid var(--dsw-alias-border-l1)}.lmc-field{display:flex;flex-direction:column;gap:6px;margin:10px 0}.lmc-field>span,.lmc-field>label{font-weight:500}
@@ -157,6 +156,12 @@ window.__ModuleLoader__.load({
       React.useEffect(() => { control.load().catch(() => {}); }, [control]);
       return state;
     }
+    function filterModels(groups, open, normalized) {
+      if (!open) return [];
+      if (!normalized) return groups.filter(group => group.models.length);
+      return groups.map(group => ({ ...group, models:group.models.filter(model =>
+        `${model.name} ${model.id} ${group.name}`.toLowerCase().includes(normalized)) })).filter(group => group.models.length);
+    }
     function Picker({ locked, available, directory, load, select, control, t }) {
       const state = React.useSyncExternalStore(
         React.useCallback(listener => directory.subscribe(listener), [directory]),
@@ -176,7 +181,7 @@ window.__ModuleLoader__.load({
       const modelLabel=selectedModel?.name ?? t('chooseModel');
       const caption=selectedModel && reasoning ? (effortName ?? t('providerDefault')) : '';
       const normalized=query.trim().toLowerCase();
-      const visibleGroups=groups.map(group => ({ ...group, models:group.models.filter(model => `${model.name} ${model.id} ${group.name}`.toLowerCase().includes(normalized)) })).filter(group => group.models.length);
+      const visibleGroups=React.useMemo(() => filterModels(groups, open, normalized), [groups, open, normalized]);
       const close=React.useCallback((restoreFocus=false) => {
         setOpen(false);
         if (restoreFocus) queueMicrotask(() => triggerRef.current?.focus());
@@ -288,15 +293,22 @@ window.__ModuleLoader__.load({
                           h('button',{type:'button',role:'menuitemradio','aria-checked':checked&&effectiveEffort===level.id,className:'lmc-dot',style,disabled:selectionDisabled,'aria-label':label,onClick:()=>chooseLevel(group,model,level.id)}));
                       })):null);
                 })),
-              visibleGroups.length===0?h('div',{className:'lmc-help',role:'status'},t(groups.length?'noMatch':'noModels')):null)))):null);
+              visibleGroups.length===0 && !config.loading && state.status!=='loading' && !state.error && !error && !config.error
+                ?h('div',{className:'lmc-help',role:'status'},t(groups.length?'noMatch':'noModels')):null)))):null);
     }
+    const badgeStyle = Object.freeze({order:1,flex:'none',display:'inline-flex',alignItems:'center',gap:4,
+      maxWidth:'100%',fontSize:11,lineHeight:'20px',color:'var(--dsw-alias-label-secondary)',whiteSpace:'nowrap',
+      overflow:'hidden',textOverflow:'ellipsis',padding:'0 5px',border:'1px solid var(--dsw-alias-border-l1)',
+      borderRadius:5,verticalAlign:'middle'});
+    const sameReply = (a,b) => a===b || (!!a && !!b && a.provider===b.provider && a.model===b.model
+      && a.effortKnown===b.effortKnown && a.reasoningEffort===b.reasoningEffort);
     function ProvenanceBadge({messageId,useProjection,control,t}) {
-      const config=useControl(control);
-      const reply=useProjection(PROVENANCE,value=>value?.replies?.[messageId] ?? value?.[messageId]);
+      const config=control.getSnapshot();
+      const reply=useProjection(PROVENANCE,value=>value?.replies?.[messageId] ?? value?.[messageId],sameReply);
       if (!config.snapshot?.settings.showReplyModel) return null;
       const model=reply?.model ? basename(reply.model) : t('unknownModel');
       const effort=!reply || !reply.effortKnown ? t('unknownEffort') : reply.reasoningEffort===null || reply.reasoningEffort===undefined ? t('noEffort') : reply.reasoningEffort;
-      return h(React.Fragment,null,h('style',null,CSS),h('span',{className:'lmc-badge',title:reply?`${reply.provider}/${reply.model} · ${effort}`:`${model} · ${effort}`},`${model} · ${effort}`));
+      return h('span',{className:'lmc-badge',style:badgeStyle,title:reply?`${reply.provider}/${reply.model} · ${effort}`:`${model} · ${effort}`},`${model} · ${effort}`);
     }
     return {
       inject:['slots','connection','locale','remote','remote.session'],

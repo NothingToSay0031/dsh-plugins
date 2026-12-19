@@ -102,7 +102,9 @@ function makeHandle(pool, file, options) {
   const hydrate = (seq) => {
     lastReadAt = Date.now();
     return measureSync('reaper.hydrate', () => pool.use(handle, (index) => {
-    if (measureSync('reaper.stat', () => index.scanState()) === 'rewound') {
+    // pool.use just validated this handle synchronously. Reuse that same
+    // stat for the cursor check, never across leases or across cache hits.
+    if (measureSync('reaper.stat', () => index.scanState(checked.size)) === 'rewound') {
       pool.invalidate(handle);
       throw new Error(`log was rewritten; stale lazy view: ${file}`);
     }
@@ -119,7 +121,7 @@ function makeHandle(pool, file, options) {
   Object.defineProperty(hydrate, 'lastReadAt', { get: () => lastReadAt });
   // A cached payload must validate its source too, before bypassing hydrate().
   Object.defineProperty(hydrate, 'validateSource', { value: validateSource });
-  Object.defineProperty(hydrate, 'cacheAllowed', { get: () => !pool.stats().coldOnly });
+  Object.defineProperty(hydrate, 'cacheAllowed', { get: () => !pool.coldOnly });
   handle = Object.freeze({ file, proof, options: Object.freeze({ ...options }), hydrate,
     get lastReadAt() { return lastReadAt; } });
   return handle;
@@ -139,18 +141,26 @@ export function createLogIndexPool({ maxEntries, maxBytes, retiredCache = create
   let coldOnly = false;
   let hits = 0, misses = 0, evictions = 0;
 
-  function bytes() {
-    let total = 0;
-    for (const entry of entries.values()) total += entry.index.retainedBytes();
-    return total;
+  // Only a leased index can change size between trims. Resample other
+  // outstanding leases on re-entry, including stats() inside a callback.
+  let retained = 0, leases = 0;
+  function weigh(entry) {
+    const weight = entry.index.retainedBytes();
+    retained += weight - entry.weight;
+    entry.weight = weight;
+  }
+  function weighActive() {
+    if (leases) for (const entry of entries.values()) if (entry.uses) weigh(entry);
   }
   function remove(handle, entry, save = true) {
     entries.delete(handle);
+    retained -= entry.weight;
     entry.index.close(save);
     evictions++;
   }
   function trim() {
-    let retained = bytes();
+    weighActive();
+    if (!coldOnly && entries.size <= maxEntries && retained <= maxBytes) return;
     let mru = null;
     for (const handle of entries.keys()) mru = handle;
     for (const [handle, entry] of entries) {
@@ -162,19 +172,18 @@ export function createLogIndexPool({ maxEntries, maxBytes, retiredCache = create
       // log then starves the Host loop for minutes. Keep it warm until LRU order supersedes it.
       if (!coldOnly && handle === mru && entries.size <= maxEntries) {
         if (entry.index.releaseBuffers) {
-          const before = entry.index.retainedBytes();
           entry.index.releaseBuffers();
-          retained -= before - entry.index.retainedBytes();
+          weigh(entry);
         }
         // A table that itself exceeds the budget remains the one explicit active-reader exception.
         continue;
       }
-      retained -= entry.index.retainedBytes();
       remove(handle, entry);
     }
   }
 
   const pool = {
+    get coldOnly() { return coldOnly; },
     /** One handle per Session incarnation; callers keep it in a WeakMap, never an id history. */
     createHandle(file, options = {}) { return makeHandle(pool, file, options); },
     has(handle) { return entries.has(handle); },
@@ -189,7 +198,7 @@ export function createLogIndexPool({ maxEntries, maxBytes, retiredCache = create
           pool.invalidate(handle);
           throw new Error(`log was rewritten; stale lazy view: ${handle.file}`);
         }
-        entry = { index: createLogIndex(handle.file, handle.options), uses: 0, discard: false };
+        entry = { index: createLogIndex(handle.file, handle.options), uses: 0, weight: 0, discard: false };
         entries.set(handle, entry);
         misses++;
       } else {
@@ -198,6 +207,7 @@ export function createLogIndexPool({ maxEntries, maxBytes, retiredCache = create
         hits++;
       }
       entry.uses++;
+      leases++;
       try {
         const result = operation(entry.index);
         if (result !== null && typeof result === 'object' && typeof result.then === 'function') {
@@ -206,7 +216,9 @@ export function createLogIndexPool({ maxEntries, maxBytes, retiredCache = create
         return result;
       } finally {
         entry.uses--;
+        leases--;
         if (entry.uses === 0 && entry.discard) remove(handle, entry, false);
+        else if (!entry.uses) weigh(entry);
         trim();
       }
     },
@@ -224,16 +236,20 @@ export function createLogIndexPool({ maxEntries, maxBytes, retiredCache = create
     },
     /** Shed transient scan/decode buffers first, then idle LRU tables. Leases remain pinned. */
     trimIdle() {
-      for (const entry of entries.values()) if (entry.uses === 0) entry.index.releaseBuffers?.();
+      for (const entry of entries.values()) if (entry.uses === 0) {
+        entry.index.releaseBuffers?.();
+        weigh(entry);
+      }
       trim();
     },
     /** After unload, residual views share one bounded idle reader; active leases remain pinned. */
     close() { coldOnly = true; trim(); },
     stats() {
+      weighActive();
       let frames = 0;
       for (const entry of entries.values()) frames += entry.index.frameCount;
-      return { entries: entries.size, frames, bytes: bytes(), limit: maxEntries, byteLimit: maxBytes, hits, misses, evictions, coldOnly,
-        oversizedActiveReader: entries.size === 1 && bytes() > maxBytes };
+      return { entries: entries.size, frames, bytes: retained, limit: maxEntries, byteLimit: maxBytes, hits, misses, evictions, coldOnly,
+        oversizedActiveReader: entries.size === 1 && retained > maxBytes };
     },
   };
   return pool;

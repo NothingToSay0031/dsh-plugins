@@ -205,7 +205,7 @@ function server(calls, options = {}) {
     if (pathname === '/api/agent-control-center/compaction' && method === 'GET') {
       reads += 1;
       if (options.failRead && reads > 1) return failure('read unavailable', 503);
-      return ok(COMPACTION);
+      return ok(options.compaction ?? COMPACTION);
     }
     if (pathname === '/api/agent-control-center/compaction' && method === 'POST') {
       if (options.failSave) return failure('save unavailable', 500);
@@ -350,6 +350,24 @@ test('save posts the full compaction payload once and reloads the snapshot', asy
   assert.equal(calls.filter(call => call.method === 'GET').length, 2);
   assert.equal(calls.some(call => call.pathname !== '/api/agent-control-center/compaction'), false);
   assert.match(text(a.compaction.tree), /压缩设置已保存/);
+});
+
+test('large result tables resolve names linearly and distinguish slashes in provider/model pairs', async () => {
+  let reads = 0;
+  const models = Array.from({ length: 400 }, (_, i) => ({
+    ...COMPACTION.models[0], get provider() { reads++; return i === 0 ? 'a/b' : 'a'; },
+    model: i === 0 ? 'c' : i === 1 ? 'b/c' : `id-${i}`, name: `display-${i}`,
+  }));
+  const result = models.map(({ provider, model }) => ({ provider, model, targetTokens: 60000, actualTokens: 60000 })).reverse();
+  const a = await app(server([], { compaction: { ...COMPACTION, models }, saveResult: { ok: true, models: result } }));
+  await compactionSave(a).props.onClick();
+  reads = 0;
+  a.compaction.render();
+  assert.ok(reads <= models.length, `snapshot provider lookups: ${reads}`);
+  const rows = byType(byType(a.compaction.tree, 'table')[1], 'tr');
+  assert.match(text(rows.at(-1)), /display-0 · a\/b/);
+  assert.match(text(rows.at(-2)), /display-1 · a/);
+  assert.notEqual(rows.at(-1).props.key, rows.at(-2).props.key);
 });
 
 test('a failed save keeps the edited draft and can be retried', async () => {

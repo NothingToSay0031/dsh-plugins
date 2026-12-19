@@ -67,7 +67,7 @@ test('installed DSH dispatch filters canonical value, model text and durable log
     const policy = ctx.plugin(listPolicy, { inactiveHours: 24 });
     await policy;
     try {
-      const pipeline = new ToolExecutionPipeline(ctx);
+      const pipeline = new ToolExecutionPipeline(ctx, ctx.tools);
       const exec = { name: 'list_agents', arguments: {}, callId: 'canonical-test',
         agent: { id: 'root' }, signal: new AbortController().signal };
       const prepared = await pipeline.prepare(exec);
@@ -110,6 +110,46 @@ test('installed DSH dispatch filters canonical value, model text and durable log
     }
   });
 
+test('installed list_agents preserves the capacity envelope without extra membership or history calls',
+  { skip: !anchor }, async () => {
+    const require = createRequire(path.join(anchor, 'package.json'));
+    const { Context } = require('@deepseek-ai/cordis');
+    const { ToolExecutionPipeline } = require('@deepseek-ai/dsh-tools/pipeline');
+    const native = require('@deepseek-ai/dsh-tool-subagent-control');
+    const ctx = new Context(), definitions = new Map();
+    let extra = 0, traversals = 0;
+    ctx.provide('tools', {
+      register(tool) { definitions.set(tool.name, tool); return () => definitions.delete(tool.name); },
+      get: name => definitions.get(name), checkGuards: () => undefined,
+    });
+    ctx.provide('agents', { get: id => id === 'root' ? { status: 'running' } : undefined });
+    ctx.provide('subagents', {
+      rootOf: agent => agent, capacityOf: () => ({ running: 1, limit: 128 }),
+      async listDescendants() {
+        traversals++;
+        return Array.from({ length: 128 }, (_, i) => ({ kind: 'child', id: `c${i}`, mode: 'continuable', label: 'test' }));
+      },
+      resolveName() { extra++; },
+    });
+    ctx.provide('sessionQuery', { observeSession() { extra++; } });
+    ctx.provide('systemPrompt', { context: () => () => {}, getContextOrder: () => 1 });
+    try {
+      await ctx.plugin(native, {});
+      await ctx.plugin(listPolicy, {});
+      const pipeline = new ToolExecutionPipeline(ctx, ctx.tools);
+      const prepared = await pipeline.prepare({ name: 'list_agents', callId: 'test', arguments: {},
+        agent: { id: 'root' }, signal: new AbortController().signal });
+      assert.equal(prepared.kind, 'dispatch');
+      const result = await pipeline.complete(prepared.exec, await pipeline.dispatch(prepared.exec));
+      assert.equal(result.isError, false, JSON.stringify(result.error));
+      assert.equal(result.value.running, 1);
+      assert.equal(result.value.limit, 128);
+      assert.equal(result.value.agents.length, 129);
+      assert.equal(traversals, 1);
+      assert.equal(extra, 0);
+    } finally { await ctx.fiber.dispose(); }
+  });
+
 test('installed native job_list omits 6h terminal jobs from value, nested results and model log without deleting jobs',
   { skip: !anchor }, async () => {
     const require = createRequire(path.join(anchor, 'package.json'));
@@ -149,7 +189,7 @@ test('installed native job_list omits 6h terminal jobs from value, nested result
     await policy;
     try {
       assert.ok(definitions.has('job_list'), 'shipped job_list registered');
-      const pipeline = new ToolExecutionPipeline(ctx);
+      const pipeline = new ToolExecutionPipeline(ctx, ctx.tools);
       const events = [];
       const agent = { id: 'owner', session: { append(type, data) {
         events.push({ type, data }); return { seq: events.length - 1 };

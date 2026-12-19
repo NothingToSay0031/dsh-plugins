@@ -417,8 +417,7 @@ export function createLogIndex(file, options = {}) {
    * stale and the table must be rebuilt rather than advanced.
    * 'idle' — the table covers the whole file.
    */
-  function scanState() {
-    const size = fileSize();
+  function scanState(size = fileSize()) {
     if (size < 0) return 'idle';
     if (size < scannedTo) {
       stale = true;
@@ -777,6 +776,12 @@ export function createLogIndex(file, options = {}) {
       const index = frameFor(seq);
       if (index < 0) throw new Error(`seq ${seq} is not present in ${file}`);
       framePayloads(index);
+      // Dense frames dominate long histories. Verify the actual slot before
+      // using it. Sparse or duplicate sequences keep first-match semantics.
+      const slot = seq - cachedSeqs[0];
+      if (dense && Number.isSafeInteger(slot) && slot >= 0 && cachedSeqs[slot] === seq) {
+        return measuredParse(cachedLines[slot]);
+      }
       for (let i = 0; i < cachedSeqs.length; i += 1) {
         if (cachedSeqs[i] === seq) return measuredParse(cachedLines[i]);
       }
@@ -908,6 +913,23 @@ const GETTERS = new Map();
 // membership survives plugin reloads without retaining any event or its payload.
 const OWNED_VIEWS = globalThis[Symbol.for('dsh-session-reaper.owned-views.v1')] ??= new WeakSet();
 export const ownsLazyEvent = event => OWNED_VIEWS.has(event);
+
+/** Materialize one immutable event for synchronous validation or encoding.
+ * Getter-backed fields share one validated read, including after a reload.
+ * Preserve the view's keys and the resident identity, never disk-only fields.
+ */
+export function borrowEnvelope(event) {
+  if (!ownsLazyEvent(event) || !Object.isFrozen(event)) return { ...event };
+  let loaded;
+  const envelope = {};
+  for (const key of Object.keys(event)) {
+    const field = Object.getOwnPropertyDescriptor(event, key);
+    const item = field.get ? (loaded ??= loadEvent(event.__seq, event.__owner))[key] : field.value;
+    if (key === '__proto__') Object.defineProperty(envelope, key, { value: item, enumerable: true });
+    else envelope[key] = item;
+  }
+  return envelope;
+}
 
 function getterFor(key) {
   let getter = GETTERS.get(key);
@@ -1046,18 +1068,21 @@ function loadEvent(seq, hydrate) {
  * outside it — `ignorable`, for instance, whose absence tells a reader to refuse reconstruction.
  * Payload keys are never read here, so re-wrapping an existing view (a reload) does not hydrate it.
  */
-export function lazyEvent(event, seq, hydrate) {
+export function lazyEvent(event, seq, hydrate, validatedAppend = false) {
   const descriptors = {};
   // Record the size while the payload is still here. Reading it back later would hydrate the very
   // thing this view exists to release, and the byte budget has to be able to measure a released
   // window without pulling it into memory.
   const bytes = eventBytes(event);
   for (const key of Object.keys(event)) {
-    if (PAYLOAD_KEYS.has(key)) {
+    // The native surface validator reads this scalar on every message, even
+    // when it needs no payload. Never follow a getter from an older generation.
+    const append = key === 'surfaceOp' && (validatedAppend || Object.getOwnPropertyDescriptor(event, key)?.value === 'append');
+    if (!append && PAYLOAD_KEYS.has(key)) {
       descriptors[key] = { get: getterFor(key), enumerable: true, configurable: true };
       continue;
     }
-    descriptors[key] = { value: event[key], enumerable: true, writable: true, configurable: true };
+    descriptors[key] = { value: append ? 'append' : event[key], enumerable: true, writable: true, configurable: true };
   }
   const view = {};
   Object.defineProperties(view, descriptors);

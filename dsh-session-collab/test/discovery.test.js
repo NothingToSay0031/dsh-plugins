@@ -49,6 +49,19 @@ test('cold Sessions participate in workspace, name, and text filters before pagi
   assert.equal((await f.service.discover(f.a, { workspace: 'wb', query: '整体工作流' })).total, 1);
 });
 
+test('routing by cold id only fetches that title, preserving discovery disambiguation', async () => {
+  const f = fixture(), reads = [];
+  for (let i = 0; i < 1000; i++) f.makeClosed(`cold-${i}`, 'Same name');
+  const read = f.ctx.sessionQuery.readTitleSnapshots;
+  f.ctx.sessionQuery.readTitleSnapshots = async ids => { reads.push(...ids); return read(ids); };
+  assert.equal((await f.service.closedCandidateById('cold-800')).name, 'Same name');
+  assert.equal(await f.service.closedCandidateById('missing'), undefined);
+  f.ctx.workspaceRegistry.archivedSessionIds.push('cold-801');
+  assert.equal(await f.service.closedCandidateById('cold-801'), undefined);
+  assert.deepEqual(reads, ['cold-800']);
+  assert.equal((await f.service.discover(f.a, { session_id: 'cold-800' })).sessions[0].ambiguous, true);
+});
+
 test('exact id ignores unrelated selectors, but never returns self, archived or native children', async () => {
   const f = fixture();
   f.makeClosed('cold', 'Cold');

@@ -1,9 +1,21 @@
-# 会话回收 / Session reaper 0.12.1
+# 会话回收 / Session reaper 0.15.0
 
 纯插件的会话载荷驻留治理：磁盘日志保持完整，只把已可靠落盘的内存事件换成可回读视图；新写入使用有界编码。不修改 DSH 核心安装包，不关闭别的插件创建的 Agent，不截断历史、不改变模型消息。
 
 ## 这版解决什么
 
+- **多会话列表**。在确认安装版 JSONL 接口兼容后，默认的目录查询并发数从 3 调到 12。其他并发设置不变。会话控制器可用时，空缓存可提前扫描目录和文件头。正式列表请求仍重新枚举项目和会话，合并尚未落盘的会话并复核文件版本。仅目录身份和时间戳不变时复用代际选择，最多 32,000 项，60 秒后重扫。单独打开、迁移、冲突检查走原生目录校验。卸载时还原接口和并发设置。
+- **对话切换**。同一未打开会话的多个并发请求可等待首次加载完成，最长 1 秒。各自通过原生读取器重新核对版本、活动状态、投影和取消。没有缓存正文副本。`directory-warmup`、`directory-list` 和周期中的 `switchReads` 分别记录预读、正式目录查询和观察请求计数。目录计时不包含界面绘制。
+- **长历史分支**。单个事件的多个惰性字段共用一次读取。按小批次将校验过的事件交给原生重放器，立即恢复临时日志中的轻量视图。自定义消息投影继续接收原始事件。`timing.reusedForReplay` 统计复用条数。
+- **离线复测**。在安装版 Electron-as-Node 环境执行 `bench/session-list.mjs 6305 native plugin overlap`。基准创建临时合成目录，`overlap` 模拟客户端初始化与预读重叠 1.5 秒，计时从正式请求发出开始。
+- **长历史增量记账**。首次核对完整日志。此后只计算追加和已确认替换的事件，再核对仍被引用的载荷。对无法验证的缓存保守计费，日志更换或缩短后重建。冷会话的估算只保留最近一次结果。运行 `node bench/ledger-tail.mjs` 可测 12 万条合成历史的追加和重复估算。
+- **定位后台停顿**。周期统计中的 `scheduler.maxStepMs` 和 `maxStepStage` 标记最慢一次同步执行的耗时和结束阶段。一次执行可能覆盖几个操作，包含运行时暂停时间。
+- **多扩展状态预热**。多个状态键共享同一批事件的调度，每批最多合并 32 倍状态计算量，每个键最多处理 16 条就检查时间预算。`bench/many-states.mjs` 使用安装版原生状态服务，校验 4 和 128 个状态键。
+- **减少历史回读**。已经在内存中的 `append` 标记随事件保留。正文和替换来源列表仍按需读取。每次读盘保留来源检查，去掉同一次读取的重复 stat 和缓存状态全表统计。
+- **可写恢复**。相同的预热策略也用于通过探测且至少 2,048 条事件的可写恢复。只读查询照旧。可能延长打开句柄到返回的等待，收益集中在首次构造与会话状态读取。记录 `restore-warmup` 的聚合耗时，不记录正文。
+- **分片计算新分支的状态**。对至少 2,048 条、已提交且含懒事件的分支，在返回前用通过探测的原生状态函数预热。只交付完整成功的状态，失败、版本不符或卸载时由原版按需构建。遥测 `timing.warmup` 含耗时、分片和完成数。该工作计入 fork 耗时，目标是减小随后首次读取的连续停顿。
+
+- **缩短大历史 fork 的连续阻塞**。在通过兼容探测的安装版上，按 `sliceBudgetMs` 和 `eventsPerSlice` 让出事件循环，覆盖校验、不可变性检查、顺序重放、编码准备与子文件重绑。仍然只发布一次完整的子文件。已核实恢复边界时，原生收尾逻辑只扫描可能影响未完成步骤的历史。每份子文件仍包含完整继承前缀。
 - **限制 fork 创建期峰值**。核心原来会在子会话发布前两次深复制完整 seed。现在逐条核对父事件，只共享身份一致、已验证不可变的历史。崩溃恢复产生的未冻结收尾事件、调用方替换的普通事件和合成尾部各自独立快照并冻结，不修改父对象，也不会仅因一条普通事件而重复制整段历史。保留完整校验和单次原子持久化；返回前将懒事件绑定到子会话自己的文件。
 - **先检查空间，再复制和排队**。重放、写盘和索引阶段串行。准入计入当前堆、正在创建的 fork、排队元数据及其独立副本，默认另留 512 MiB 堆余量。每次 fork 需单独快照的事件估重合计上限 32 MiB，共享部分不受此上限限制。无法验证来源时只允许有界的原生快照；不可称量或超限会拒绝本次请求，不截断历史。可用不继承上下文的子代理处理独立任务。
 - **适配 DSH 0.3.0-rc.2 的 SessionData 数据所有权**。同时替换 `Session.log` 与 `SessionData.events`，失效数据层的快照缓存；异步读取、只读 view、后续追加看到相同事件。保留 State Map 和插件投影状态。
@@ -48,7 +60,7 @@
 
 优先使用识别出的原生 residency 能力；否则在当前安装的微型 detached Session 上验证替换、快照、派生、追加和投影行为，再核对真实实例的精确原型和可写数据槽。派生缓存能力单独验证，失败则不用。不会改 Session 原型或清理未知字段。
 
-当前 fork 经 `SessionData` 的绑定服务创建子数据。只包装经过验证的具体 provider 实例的 `createData`。共享要求父会话在线、原生父数据及服务绑定可验证，且该事件与父槽位身份相同。普通共享事件必须是无 getter 的深冻结 JSON，懒视图必须有本插件生成证书和重量，其回读值逐条检查 JSON 和深冻结。其他普通事件在第一次异步等待前用核心函数独立快照并冻结。未知来源及无证书的旧懒视图不能直接共享。保留 `checkSessionLog`、继承标记检查和 surface 重放。服务生命周期在进入包装前和出队后分别检查。升级替换包装，不叠加。
+当前 fork 经 `SessionData` 的绑定服务创建子数据。插件包装已验证 provider 实例的 `createData`，并在恢复语义与路由通过探测时，临时包装在线持久化数据实例的 `fork`。已有第三方覆盖、无可识别 turn 边界或非原生实例沿用原路径。会话释放和插件卸载时清除自身包装。共享要求父会话在线、原生父数据及服务绑定可验证，且该事件与父槽位身份相同。普通共享事件必须是无 getter 的深冻结 JSON，懒视图必须有本插件生成证书和重量，其回读值逐条检查 JSON 和深冻结。其他普通事件在第一次异步等待前用核心函数独立快照并冻结。未知来源及无证书的旧懒视图不能直接共享。保留 `checkSessionLog`、继承标记检查和 surface 重放。分片验证使用绝对序号和独立的原生增量校验器。探测失败时保留整批验证。
 
 编码适配只包装已识别 JSONL 后端实例的两个编码函数，使用运行时原生 `FileHandle.writeFile(AsyncIterable)`。认证的 fork 使用原生 `create` 取得尚未落盘的 pending 句柄，经精确路由和空状态检查后，调用原生 `run('append', ...)` / `persistContiguous`，避免 `append` 对完整 seed 的第二次深复制。**不拆成多次 append，不替换句柄或原型方法**；所有事件在一次原子 materialize 中写完，原生锁、序号、临时文件、fsync、发布及错误释放保持。发布后为子文件建索引并重绑懒视图；这一后置步骤若失败可能留下完整独立 artifact，绝不留下半份 seed。插件卸载恢复原编码函数并停用新共享分叉。
 
@@ -104,6 +116,7 @@
 - `hydration` / `indexPool`: 独立缓存容量、估算字节和命中统计；gc 始终 false。
 - `compatibility`（loaded 行）：`dataBacked`、`forkCompatible`、`boundedPersistence`、`derivedCache`；不再把“store 没有 fork 方法”误判为 fork 已兼容。
 - `persistenceEncoding`：编码块数、最大块字节数、超过块上限的单事件数。
+- `forkResidency.sliced` 指示分片兼容探测，`tailScans` 计数已缩短的前置恢复扫描。`fork-residency` 完成行的 `timing` 分列 `captureMs`、`checkAndFreezeMs`、`surfaceMs`、`persistMs`、`indexAndRebindMs`、`validationSlices` 和 `maxValidationSliceMs`。`elapsedMs` 从出队开始，不含前置恢复、同步采集及排队。`maxValidationSliceMs` 只覆盖验证和重放。同步采集、单个大对象、超大未结束步骤、压缩帧处理、磁盘与 GC 仍可能超过预算。
 - `forkResidency`：active、queued、queuedBytes、reservedBytes、prefixBytes、sharedForks、sharedEvents、copiedPrefixEvents、reboundEvents、fallbackForks、refused、failures、detachLimitMB。核实共享成功应看同一 boot 下 `fork-residency` 的 `complete` 及 `sharedForks` 增量。`shared` 不含独立复制的 `copiedPrefix`，`rebound` 是重绑子文件的懒事件数。`snapshot-fallback` 表示尝试回退，`headroom-refused` 区分 heap、busy、detach-budget。
 
 常见 mode：`active` / `hot`（受保护）、`active-archive`（运行中旧历史归档）、`resident`（无需处理）、`lazy`、`dry-run`、`indexing`、`index-deferred`、`cycle-deferred`、`work-deferred`、`lazy-unavailable`、`residency-api-required`、`persistence-api-required`、`persistence-retained`（尚有不可安全释放的写句柄前缀）、`changed`、`error`。
@@ -111,6 +124,8 @@
 首次预算未达／未知、兼容失败或同步操作超时会限频写 Host warning，具体原因看 byReason。不要把“扫描条数”当作“实际已释放”。
 
 ## 验证
+
+0.13.0 在 Desktop 0.3.0-rc.3 上的[隔离回放记录](docs/validation-0.13.0.md)列出定时器迟到与端到端耗时。升级 DSH 后应重新执行安装版测试。
 
 ```powershell
 npm run check

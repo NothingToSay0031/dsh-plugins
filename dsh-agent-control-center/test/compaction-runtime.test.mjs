@@ -273,3 +273,34 @@ test('a generated row without the marker is not treated as plugin-owned legacy s
   assert.equal(migrated, null);
   assert.equal(f.store.writes(), 0);
 });
+
+test('migration still validates malformed YAML when there is no legacy marker', async () => {
+  const f = await fixture({ legacyHome: '- id: preset-standard\n  config: [missing\n' });
+  await assert.rejects(migrateLegacySettings(f.store, f), { code: 'agent-control-center/patch-parse' });
+  assert.equal(f.store.writes(), 0);
+});
+
+test('legacy scan respects exact headers, first occurrence, row boundaries and home precedence', async () => {
+  const ordinary = id => legacyRow(id, LEGACY_CONFIG).replace(LEGACY_MARKER, '# ordinary');
+  const home = [
+    ordinary('minimal'), legacyRow('minimal', LEGACY_CONFIG),
+    legacyRow('standard', { ...LEGACY_CONFIG, thresholdRatio: 0.55 }), ordinary('standard'),
+    ordinary('chat'), `- id: unrelated\n  ${LEGACY_MARKER}\n`,
+    legacyRow('cordis', LEGACY_CONFIG).replace('preset-cordis', 'preset-cordis # user'),
+  ].join('').replaceAll('\n', '\r\n');
+  const f = await fixture({ legacyHome: home });
+  await writeFile(f.profilePatchPath, LEGACY_HOME, 'utf8');
+  const rows = await readLegacyPresetRows(f);
+  assert.deepEqual(rows.map(row => [row.presetId, row.layer]), [['standard', 'home'], ['ptc', 'profile']]);
+  assert.equal((await readLegacySettings(f)).config.thresholdRatio, 0.55);
+});
+
+test('large layers without markers and with one marked preset keep the same migration result', async () => {
+  const f = await fixture();
+  const large = Array.from({ length: 600 }, (_, i) => `- id: preset-user-${i}\n  config: {}\n`).join('');
+  await writeFile(f.profilePatchPath, large, 'utf8');
+  assert.deepEqual(await readLegacyPresetRows(f), []);
+  await writeFile(f.profilePatchPath, large + legacyRow('ptc', LEGACY_CONFIG), 'utf8');
+  const rows = await readLegacyPresetRows(f);
+  assert.deepEqual(rows.map(row => row.rowId), ['preset-ptc']);
+});

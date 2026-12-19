@@ -136,6 +136,23 @@ export function compileRule(rule) {
   }
 }
 
+// Section callbacks share their normalized rule until the next config update.
+// Validate the inputs on reuse for callers that edit a rule in place.
+const predicates = new WeakMap();
+function predicateFor(rule) {
+  const cached = predicates.get(rule);
+  const { pattern, match, ignoreCase } = rule;
+  if (cached && cached.pattern === pattern && cached.match === match && cached.ignoreCase === ignoreCase) return cached.test;
+  let test;
+  try { test = compileRule(rule).test; }
+  catch (error) {
+    if (!(error instanceof RuleError)) throw error;
+    test = () => false;
+  }
+  predicates.set(rule, { pattern, match, ignoreCase, test });
+  return test;
+}
+
 /**
  * Whether one rule selects the given model route.
  * @param rule - the rule to evaluate.
@@ -147,8 +164,7 @@ export function matches(rule, target) {
   const subject = subjectOf(rule, target);
   if (subject === '') return false;
   try {
-    const compiled = compileRule(rule);
-    return !compiled.empty && compiled.test(subject);
+    return predicateFor(rule)(subject);
   } catch {
     // An invalid stored regular expression must not break prompt assembly; the
     // save path rejects it, so this arm only covers a hand-edited profile row.

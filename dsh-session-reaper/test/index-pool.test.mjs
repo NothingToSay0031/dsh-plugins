@@ -37,6 +37,57 @@ function ready(pool, source) {
   return handle;
 }
 
+test('warm reads bypass pool statistics but check source identity even on payload hits', () => {
+  const a = fixture('stat-once');
+  const pool = createLogIndexPool({ maxEntries: 4, maxBytes: 2 ** 24 });
+  const handle = ready(pool, a);
+  const view = lazyEvent(a.events[0], 0, handle.hydrate);
+  const stat = fs.statSync;
+  let calls = 0;
+  try {
+    pool.stats = () => { throw Error('unnecessary pool scan'); };
+    fs.statSync = function (file, ...args) { if (file === a.file) calls++; return stat(file, ...args); };
+    assert.equal(view.data.text, 'stat-once-0');
+    assert.equal(calls, 1);
+    assert.equal(view.data.text, 'stat-once-0');
+    assert.equal(calls, 2);
+    fs.truncateSync(a.file, 0);
+    assert.throws(() => view.data, /rewritten|stale/);
+  } finally { fs.statSync = stat; pool.close(); clearHydration(); }
+});
+
+test('ordinary leases weigh one index, nested leases and invalidations report exact live weight', () => {
+  const pool = createLogIndexPool({ maxEntries: 32, maxBytes: 2 ** 28 });
+  try {
+    let calls = 0;
+    const handles = Array.from({ length: 20 }, (_, i) => ready(pool, fixture(`pool-${i}`)));
+    for (const handle of handles) pool.use(handle, index => {
+      const weigh = index.retainedBytes;
+      index.retainedBytes = () => { calls++; return weigh(); };
+    });
+    calls = 0;
+    for (let i = 0; i < 100; i++) pool.use(handles[i % handles.length], () => {});
+    assert.equal(calls, 100);
+    pool.trimIdle();
+    const start = pool.stats().bytes;
+    pool.use(handles[0], a => {
+      const initialA = a.retainedBytes();
+      a.hydrate(2);
+      pool.use(handles[1], b => {
+        const initialB = b.retainedBytes();
+        b.hydrate(5);
+        assert.equal(pool.stats().bytes, start + a.retainedBytes() - initialA + b.retainedBytes() - initialB);
+        pool.invalidate(handles[1]);
+        assert.ok(pool.has(handles[1]));
+      });
+      assert.equal(pool.stats().bytes, start - initialA * 2 + a.retainedBytes());
+      pool.use(handles[0], same => { assert.equal(same, a); same.releaseBuffers(); });
+      assert.equal(pool.stats().bytes, start - initialA);
+    });
+  } finally { pool.close(); }
+  assert.equal(pool.stats().bytes, 0);
+});
+
 test('old lazy views read identical payloads after their heavy index is evicted', () => {
   const a = fixture('A'), b = fixture('B');
   const pool = createLogIndexPool({ maxEntries: 1, maxBytes: 2 ** 24 });

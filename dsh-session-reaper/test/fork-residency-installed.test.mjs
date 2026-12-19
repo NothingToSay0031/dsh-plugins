@@ -10,6 +10,7 @@ import { installBoundedPersistence } from '../bounded-persistence.mjs';
 import { createLogIndexPool } from '../index-pool.mjs';
 import { lazyEvent, clearHydration } from '../lazy.mjs';
 import { normalizeConfig } from '../config.mjs';
+import { installRestoreWarmup } from '../state-warmup.mjs';
 
 const installDir = process.env.DSH_INSTALL_DIR;
 const available = installDir && (process.versions.electron || !/\.asar(?:[\\/]|$)/i.test(installDir));
@@ -77,6 +78,33 @@ async function setup(t, overrides = {}) {
     values, handler, fork };
 }
 
+test('full fork, first state read and writable restore reuse the correct native cells', installed, async t => {
+  const rows = [];
+  const f = await setup(t, { record: row => rows.push(row) });
+  let calls = 0;
+  await f.service.register({ key: 'count', init: (_header, cut) => ({ count: 0, cut }),
+    apply: (state, event) => { calls++; if (event.type === 'user/message') state.count++; return state; } });
+  for (let i = f.parent.seq; i < 2048; i++) f.parent.append('user/message', message(`more-${i}`), { surfaceOp: 'append' });
+  await f.data.flush();
+  const child = await f.fork('large');
+  const done = rows.find(r => r.stage === 'complete');
+  assert.equal(done.timing.warmup.prepared, 1, JSON.stringify(done.timing));
+  const before = calls;
+  assert.deepEqual(child.getState('count').value, { count: 2048, cut: 2048 });
+  assert.equal(calls, before);
+  await child.close();
+  const stop = installRestoreWarmup(f.service, {}, () => true, row => rows.push(row));
+  t.after(stop);
+  const reader = await f.service.open('large', { mode: 'read' });
+  assert.equal(calls, before);
+  await reader.close();
+  const reopened = await f.service.open('large', { mode: 'write' });
+  assert.equal(rows.at(-1).warmup.prepared, 1);
+  assert.deepEqual(reopened.getState('count').value, { count: 2048, cut: 2048 });
+  assert.equal(calls, before + reopened.seq);
+  await reopened.close();
+});
+
 test('verified fork shares frozen prefix and rebinds lazy events to its own durable artifact', installed, async t => {
   const f = await setup(t);
   const childData = await f.fork('child');
@@ -114,6 +142,100 @@ test('verified fork shares frozen prefix and rebinds lazy events to its own dura
   assert.equal(f.parent.deriveMessages().some(m => m.id === 'child-only'), false);
   assert.equal(child.deriveMessages().at(-1).id, 'child-only');
   await Promise.all([childData.close(), grandchildData.close()]);
+});
+
+test('tail recovery matches native full-history fork at open and closed boundaries and unbinds cleanly', installed, async t => {
+  const f = await setup(t);
+  const native = f.data.fork;
+  assert.equal(f.handler.bind(f.parent), true);
+  const parent = f.parent;
+  parent.append('turn/start', { turn: 1 });
+  parent.append('step/start', { turn: 1, step: 1 });
+  parent.append('step/end', { turn: 1, step: 1 });
+  parent.append('step/start', { turn: 1, step: 2 });
+  parent.append('assistant/message', { turn: 1, step: 2, stream: [], message: { id: 'a1', role: 'assistant',
+    source: { kind: 'model', provider: 'test', model: 'test' }, content: [
+      { type: 'tool-call', id: 'pending', name: 'test', input: {} }] } }, { surfaceOp: 'append' });
+  parent.append('step/end', { turn: 1, step: 2 });
+  parent.append('turn/end', { turn: 1, reason: { kind: 'interrupted' } });
+  parent.append('user/message', message('next'), { surfaceOp: 'append' });
+  for (let at = 32; at < parent.seq; at++) {
+    const id = `tail-${at}`, options = { at, meta: { parentSession: parent.id } };
+    const expected = buildForkCreation(f.data, id, options).options.seed;
+    const child = await parent.readonlyView().fork(id, options);
+    assert.deepEqual(structuredClone(child.snapshotEvents()), structuredClone(expected));
+    await child.close();
+  }
+  assert.equal(f.handler.stats.tailScans, parent.seq - 32);
+  await assert.rejects(parent.readonlyView().fork('invalid', { at: parent.seq }), /does not exist/);
+  f.handler.unbind(parent);
+  assert.equal(f.data.fork, native);
+  assert.ok(f.handler.bind(parent));
+  f.handler.retire();
+  assert.equal(f.data.fork, native);
+});
+
+test('sliced replay preserves cross-chunk replacements and rejects bad envelopes and cuts before publication', installed, async t => {
+  const rows = [];
+  const f = await setup(t, { cfg: normalizeConfig({ dryRun: false, eventsPerSlice: 3 }), record: row => rows.push(row) });
+  assert.ok(f.handler.stats.sliced);
+  f.parent.append('user/message', message('rewrite'), {
+    surfaceOp: { op: 'replace', startSeq: 0, endSeq: 1 }, sourceEventSeqs: [0, 1] });
+  const child = await f.fork('valid-rewrite');
+  assert.deepEqual(Session.fromData(child, { mode: 'create' }).deriveMessages(), f.parent.deriveMessages());
+  assert.ok(rows.find(row => row.stage === 'complete').timing.validationSlices > 10);
+  await child.close();
+  for (const [id, change, expected] of [
+    ['bad-envelope', seed => { seed[12] = { ...seed[12], unexpected: 1 }; }, /index 12/],
+    ['bad-rewrite', seed => { seed[32] = { ...seed[32], surfaceOp: { op: 'replace', startSeq: 50, endSeq: 50 } }; }, /index 32/],
+    ['double-marker', seed => { for (let i = 0; i < 9; i++) seed.push({ ...seed[33], seq: seed.length, data: { inherited: i === 8 } }); }, /final inherited marker/],
+  ]) {
+    const creation = buildForkCreation(f.data, id, { at: f.parent.seq - 1, meta: { parentSession: f.parent.id } });
+    change(creation.options.seed);
+    await assert.rejects(f.service.create(creation.header, creation.options), expected);
+    assert.equal(await f.backend.hasStoredJsonl(id), false);
+  }
+});
+
+test('replay borrows the checked event without hydrating source references again', installed, async t => {
+  const rows = [];
+  const f = await setup(t, { record: row => rows.push(row) });
+  f.parent.append('user/message', message('replacement'), {
+    surfaceOp: { op: 'replace', startSeq: 0, endSeq: 1 }, sourceEventSeqs: [0, 1],
+  });
+  await f.data.flush();
+  const index = f.parent.seq - 1;
+  const event = f.parent.eventAt(index);
+  const expected = structuredClone(event);
+  const messages = structuredClone(f.parent.deriveMessages());
+  let reads = 0;
+  const hydrate = () => { reads++; return event; };
+  hydrate.cacheAllowed = false;
+  const view = Object.freeze(lazyEvent(event, index, hydrate));
+  f.parent.log[index] = f.data.events[index] = view;
+  f.data.eventsSnapshot = undefined;
+  const child = await f.fork('source-reuse');
+  const timing = rows.find(r => r.stage === 'complete').timing;
+  assert.equal(timing.reusedForReplay, 2);
+  assert.equal(reads, 2, 'one read each for validation and persistence, none during replay');
+  assert.strictEqual(f.parent.eventAt(index), view);
+  assert.deepEqual(Session.fromData(child, { mode: 'create' }).deriveMessages(), messages);
+  await child.close();
+  const reopened = await f.service.open('source-reuse', { mode: 'read' });
+  try { assert.deepEqual(reopened.eventAt(index), expected); }
+  finally { await reopened.close(); }
+});
+
+test('abort between validation slices releases the active reservation before storage', installed, async t => {
+  const f = await setup(t, { cfg: normalizeConfig({ dryRun: false, eventsPerSlice: 2 }) });
+  const controller = new AbortController();
+  const creation = buildForkCreation(f.data, 'slice-abort', { at: f.parent.seq - 1, meta: { parentSession: f.parent.id } });
+  const run = f.service.create(creation.header, { ...creation.options, signal: controller.signal });
+  setImmediate(() => controller.abort(new Error('stop validation')));
+  await assert.rejects(run, /stop validation/);
+  assert.equal(f.handler.stats.reservedBytes, 0);
+  assert.equal(f.backend.tracker.writers.has('slice-abort'), false);
+  assert.equal(await f.backend.hasStoredJsonl('slice-abort'), false);
 });
 
 test('two verified forks serialize their persistence phase without retaining overlapping seed work', installed, async t => {

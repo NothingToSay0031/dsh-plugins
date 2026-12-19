@@ -760,17 +760,21 @@ window.__ModuleLoader__.load({
      * the live stylesheets. The card is found by the surface it paints — the one rule that fills a
      * background with `--dsw-alias-hovercard-bg` — and the two notices by the surface they paint.
      */
-    function readSurfaces() {
+    function readStyleRules() {
       const rules = [];
       for (const sheet of document.styleSheets) {
+        if (sheet.ownerNode?.dataset?.dshMaterial === 'compat') continue;
         let list;
         try { list = sheet.cssRules; } catch { continue; }
         for (const rule of list) {
           const selector = rule.selectorText;
           if (!selector) continue;
-          rules.push({ classes: selectorClasses(selector), text: rule.cssText ?? '' });
+          rules.push({ selector, classes: selectorClasses(selector), text: rule.cssText ?? '' });
         }
       }
+      return rules;
+    }
+    function readSurfaces(rules) {
       const card = new Set();
       const floaters = new Map(FROSTED_FLOATERS.map(name => [name, []]));
       const takeover = new Set();
@@ -861,34 +865,27 @@ window.__ModuleLoader__.load({
      * @returns the seat's selector list, the stack's and the input bar's class tokens, and the
      *          band's height; null when the app's composer is not shaped as this package expects.
      */
-    function readComposer() {
+    function readComposer(rules) {
       let seat = null;
       let mask = null;
       let band = 0;
       const stack = new Set();
       const input = new Set();
-      for (const sheet of document.styleSheets) {
-        let list;
-        try { list = sheet.cssRules; } catch { continue; }
-        for (const rule of list) {
-          const selector = rule.selectorText;
-          if (!selector) continue;
-          const text = rule.cssText ?? '';
-          if (seat === null && text.includes('color-mix(in srgb, var(--dsw-alias-bg-base)')) {
-            const background = /background(?:-image)?\s*:\s*([^;]+)/i.exec(text)?.[1] ?? '';
-            const pixels = [...background.matchAll(/(\d+(?:\.\d+)?)px/g)].map(match => Number(match[1]));
-            if (pixels.length > 0) {
-              seat = selector;
-              mask = background.trim();
-              band = Math.max(...pixels);
-            }
+      for (const { selector, text, classes } of rules) {
+        if (seat === null && text.includes('color-mix(in srgb, var(--dsw-alias-bg-base)')) {
+          const background = /background(?:-image)?\s*:\s*([^;]+)/i.exec(text)?.[1] ?? '';
+          const pixels = [...background.matchAll(/(\d+(?:\.\d+)?)px/g)].map(match => Number(match[1]));
+          if (pixels.length > 0) {
+            seat = selector;
+            mask = background.trim();
+            band = Math.max(...pixels);
           }
-          if (/(^|[;\s])gap:\s*var\(--dsh-composer-stack-gap\)/.test(text)) {
-            for (const token of selectorClasses(selector)) stack.add(token);
-          }
-          if (/padding:\s*0\s+var\(--dsh-composer-side-clearance\)\s+4px/.test(text)) {
-            for (const token of selectorClasses(selector)) input.add(token);
-          }
+        }
+        if (/(^|[;\s])gap:\s*var\(--dsh-composer-stack-gap\)/.test(text)) {
+          for (const token of classes) stack.add(token);
+        }
+        if (/padding:\s*0\s+var\(--dsh-composer-side-clearance\)\s+4px/.test(text)) {
+          for (const token of classes) input.add(token);
         }
       }
       if (seat === null || stack.size === 0 || input.size === 0) return null;
@@ -926,8 +923,13 @@ window.__ModuleLoader__.load({
      * target is simply left out.
      */
     function compatSheet() {
-      const found = readSurfaces();
+      const source = readStyleRules();
+      const found = readSurfaces(source);
       const rules = [
+        // rc.3 fits the queue textarea by toggling inline height and then
+        // reading layout on every edit and resize. Let compatible engines
+        // size from content directly, preserving the native min/max and scroll.
+        '@supports (field-sizing: content) { [data-queue-dock] li > textarea[rows="1"] { field-sizing: content; flex-basis: 0; height: auto !important; } }',
         // The browser's own selection is a hard, fully saturated blue that belongs to no palette
         // here: it reads as a system artefact dropped on top of the material, not as part of it.
         // The palette's own accent, washed over whatever is selected, keeps the selection in the
@@ -984,7 +986,7 @@ window.__ModuleLoader__.load({
       // The composer seat's input mask, moved onto the input card it belongs to. The seat keeps its
       // geometry; only the background moves, so the dock cards above the input card get the
       // transcript behind them and can frost it over their whole height.
-      const composer = readComposer();
+      const composer = readComposer(source);
       if (composer !== null) {
         const stack = composer.stack.map(token => `.${token}`).join('');
         const input = composer.input.map(token => `.${token}`).join('');
@@ -1441,9 +1443,52 @@ window.__ModuleLoader__.load({
           h('p', { style: PAGE.status }, t('current', { preset: t(state.intent) }))));
     }
 
+    // rc.3 reconciles one already-complete list by rebuilding the entire status
+    // table after every changed running flag, then once more at the end. Limit
+    // batching to the native loop itself. Live status, approvals, reading and
+    // reentrant callbacks still use the real service and publish immediately.
+    function batchListStatus(scope) {
+      try {
+        const service = scope.get('uiSession.sessionStatus');
+        if (!service || !Object.isExtensible(service)) return;
+        const proto = Object.getPrototypeOf(service);
+        const method = name => Object.getOwnPropertyDescriptor(proto, name)?.value;
+        const reconcile = method('reconcileStatus'), observe = method('observeRunning');
+        const source = fn => Function.prototype.toString.call(fn);
+        // Cordis exposes bound wrappers via property access. Inspect the original
+        // descriptors, require the verified build, and leave other owners alone.
+        if (Object.hasOwn(service, 'reconcileStatus') || Object.hasOwn(service, 'observeRunning')
+          || source(observe) !== 'observeRunning(sessionId,running){this.running.set(sessionId,running);this.publishStatus()}'
+          || source(reconcile) !== 'reconcileStatus(){const list=this.sessions.list.getSnapshot();const present=new Set(Object.keys(list.byId));for(const id of list.ids){const row=list.byId[id];const previous=this.running.get(id);if(previous===void 0)this.running.set(id,row.running);else if(previous!==row.running)this.observeRunning(id,row.running)}if(list.phase===`ready`)for(const id of this.running.keys()){if(present.has(id))continue;this.running.delete(id)}this.followMainView(list);this.publishStatus()}') return;
+        let active = true;
+        function batched() {
+          if (!active || this.observeRunning !== observe || !(this.running instanceof Map)) return reconcile.call(this);
+          // A local receiver lets native code keep its own membership, cleanup,
+          // main-view and terminal publish logic without altering other routes.
+          const running = this.running;
+          return reconcile.call({
+            sessions: this.sessions, running,
+            observeRunning(id, value) { running.set(id, value); },
+            followMainView: list => this.followMainView(list),
+            publishStatus: () => this.publishStatus(),
+          });
+        }
+        Object.defineProperty(service, 'reconcileStatus', { configurable: true, writable: true, value: batched });
+        return () => {
+          active = false;
+          if (Object.getOwnPropertyDescriptor(service, 'reconcileStatus')?.value === batched) {
+            Reflect.deleteProperty(service, 'reconcileStatus');
+          }
+        };
+      } catch { /* Optional private capability unavailable. Keep native behavior. */ }
+    }
+
     return {
       inject: ['slots', 'locale', 'theme', 'connection', 'layout'],
       apply(ctx) {
+        ctx.inject?.(['uiSession.sessionStatus'], scope => {
+          scope.effect(() => batchListStatus(scope), 'dsh-material: batch list status');
+        });
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-material: locale');
         const t = ctx.locale.bind(NS);
 
@@ -1508,7 +1553,8 @@ window.__ModuleLoader__.load({
             const painted = isReduced() ? frostify(layer) : layer;
             disposeLayer = ctx.theme.overrideTokens(SOURCE, paintsWindowsCaption() ? captionSafe(painted) : painted);
           }
-          applyCompat();
+          // Token values do not change the selectors of the installed sheets.
+          if (disposeLayer === null || compatStyle === null) applyCompat();
           notify();
         }
 
@@ -1622,21 +1668,33 @@ window.__ModuleLoader__.load({
         }, 'dsh-material: windows caption guard');
 
         ctx.effect(() => {
-          let queued = false;
-          const observer = new MutationObserver(() => {
-            if (queued) return;
-            queued = true;
-            requestAnimationFrame(() => {
-              queued = false;
+          let frame = null;
+          const relevant = node => node.dataset?.dshMaterial !== 'compat'
+            && (node.localName === 'style' || (node.localName === 'link' && node.relList?.contains('stylesheet')));
+          const schedule = () => {
+            if (frame !== null || disposeLayer === null) return;
+            frame = requestAnimationFrame(() => {
+              frame = null;
               applyCompat();
             });
+          };
+          const loaded = event => { if (event.target?.localName === 'link' && relevant(event.target)) schedule(); };
+          const observer = new MutationObserver(records => {
+            if (records.some(record => [...record.addedNodes, ...record.removedNodes].some(relevant))) schedule();
           });
           observer.observe(document.head, { childList: true });
+          document.head.addEventListener?.('load', loaded, true);
           applyCompat();
-          return () => { observer.disconnect(); };
+          return () => {
+            observer.disconnect();
+            document.head.removeEventListener?.('load', loaded, true);
+            if (frame !== null) cancelAnimationFrame(frame);
+          };
         }, 'dsh-material: compat stylesheet');
 
+        const initialRead = new AbortController();
         ctx.effect(() => () => {
+          initialRead.abort();
           if (persistTimer !== null) clearTimeout(persistTimer);
           if (disposeLayer !== null) disposeLayer();
           compatStyle?.remove();
@@ -1646,12 +1704,13 @@ window.__ModuleLoader__.load({
         }, 'dsh-material: override layer');
 
         // The durable default is the Host entry's config; the browser has no storage of its own.
-        void ctx.connection.rpc.call('/api', RPC_METHOD, { action: 'read' }, new AbortController().signal)
+        void ctx.connection.rpc.call('/api', RPC_METHOD, { action: 'read' }, initialRead.signal)
           .then((result) => {
+            if (initialRead.signal.aborted) return;
             adopt(result && result.ok ? result.value : undefined);
             repaint();
           })
-          .catch(() => { repaint(); });
+          .catch(() => { if (!initialRead.signal.aborted) repaint(); });
 
         /** Plain data plus callbacks: the page never sees `ctx` or the layer handle. */
         const read = () => ({
