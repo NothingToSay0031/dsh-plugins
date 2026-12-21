@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createZstdDecompress, zstdDecompressSync } from 'node:zlib';
 import { installBoundedPersistence, probeBoundedPersistence } from '../bounded-persistence.mjs';
+import { createHistoryQueue } from '../scheduler.mjs';
 
 const installDir = process.env.DSH_INSTALL_DIR;
 const available = installDir && (process.versions.electron || !/\.asar(?:[\\/]|$)/i.test(installDir));
@@ -55,6 +56,28 @@ async function setup(t, compression = 'zstd', maxBatchBytes = CAP) {
   });
   return { backend, dispose, ...fixture() };
 }
+
+test('history queue lets a nested decoder run and releases the next waiter after failure or abort', async () => {
+  const queue = createHistoryQueue(), controller = new AbortController(), order = [];
+  const { promise, resolve } = Promise.withResolvers();
+  const open = queue.run('open', undefined, async () => {
+    await promise;
+    await queue.run('decode', undefined, async () => { order.push('nested'); });
+  });
+  const abort = queue.run('fork', controller.signal, () => order.push('cancelled'));
+  const bad = queue.run('decode', undefined, async () => { order.push('bad'); throw Error('data error'); });
+  const retry = queue.run('fork', undefined, () => order.push('retry'));
+  controller.abort();
+  await assert.rejects(abort, { name: 'AbortError' });
+  assert.equal(queue.stats.queued, 2);
+  resolve();
+  await open;
+  await assert.rejects(bad, /data error/);
+  await retry;
+  assert.deepEqual(order, ['nested', 'bad', 'retry']);
+  assert.equal(queue.stats.queued, 0);
+  assert.equal(queue.stats.active, null);
+});
 
 for (const compression of ['none', 'zstd']) test(`fork is atomic, bounded, exact, resumable (${compression})`, installed, async t => {
   const { backend, dispose, header, seed, child } = await setup(t, compression);

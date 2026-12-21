@@ -4,7 +4,8 @@ import { isAbsolute, join } from 'node:path';
 import { getHeapStatistics } from 'node:v8';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { types } from 'node:util';
-import { borrowEnvelope, eventBytes, lazyEvent, makeEventGuard, ownsLazyEvent } from './lazy.mjs';
+import { borrowEnvelope, clearHydration, eventBytes, lazyEvent, makeEventGuard, ownsLazyEvent } from './lazy.mjs';
+import { createHistoryQueue } from './scheduler.mjs';
 import { modernSession, persistedDataClass, dataResidencyFor, forkSurface } from './sessiondata-residency.mjs';
 import { probeBoundedPersistence, BOUNDED_PERSISTENCE_SLOT } from './bounded-persistence.mjs';
 import { warmStates } from './state-warmup.mjs';
@@ -125,7 +126,7 @@ function hostApi() {
  */
 export function createForkSeedHandler({ service, sessions, persistence, cfg, pool,
   handleForFile, record = () => {}, usage = process.memoryUsage,
-  heapLimit = () => getHeapStatistics().heap_size_limit } = {}) {
+  heapLimit = () => getHeapStatistics().heap_size_limit, history = createHistoryQueue() } = {}) {
   const api = hostApi(), target = concrete(service), backend = concrete(persistence);
   const route = value(Object.getPrototypeOf(target ?? {}), 'createData');
   const unavailable = !api ? 'host-api' : !persistedDataClass ? 'native-data-class'
@@ -143,8 +144,8 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
   const sliced = canSlice(api);
   const stats = { sliced, tailScans: 0, active: 0, queued: 0, maxActive: 0, sharedForks: 0, sharedEvents: 0,
     reboundEvents: 0, copiedPrefixEvents: 0, fallbackForks: 0, refused: 0, failures: 0,
-    reservedBytes: 0, queuedBytes: 0, prefixBytes: 0, detachLimitMB: MAX_DETACH / MB };
-  const queue = [];
+    reservedBytes: 0, queuedBytes: 0, prefixBytes: 0, detachLimitMB: MAX_DETACH / MB,
+    pressureYields: 0 };
   const bound = new Map();
   const nativeFork = persistedDataClass.prototype.fork;
   const canTrim = sliced && typeof nativeFork === 'function' && typeof api.buildForkCreation === 'function'
@@ -214,50 +215,43 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
   }
   const headroom = (cfg.forkHeadroomMB ?? 512) * MB;
   const notify = row => { try { emit({ event: 'fork-residency', ...row }); } catch {} };
-  function refuse(needed, reason = 'heap') {
-    const used = usage().heapUsed, limit = heapLimit();
-    if (Number.isFinite(needed) && used + needed + stats.reservedBytes + stats.queuedBytes + headroom <= limit) return;
+  function unsafeCopy() {
     stats.refused++;
-    notify({ stage: 'headroom-refused', reason, requiredMB: needed / MB, heapMB: used / MB, limitMB: limit / MB,
-      reservedMB: stats.reservedBytes / MB, queuedMB: stats.queuedBytes / MB });
-    const detail = reason === 'detach-budget' ? `Cannot verify fork copies within ${MAX_DETACH / MB} MiB`
-      : reason === 'busy' ? 'A native snapshot cannot overlap another fork'
-      : `Fork needs ${Math.ceil((needed + stats.reservedBytes + stats.queuedBytes) / MB)} MiB of working space plus ${headroom / MB} MiB headroom`;
-    const error = new Error(`${detail}; heap is ${Math.ceil(used / MB)} / ${Math.floor(limit / MB)} MiB. `
-      + (reason === 'detach-budget' ? 'Use a fresh-context subagent.' : 'Retry later or use a fresh-context subagent.'));
+    notify({ stage: 'headroom-refused', reason: 'detach-budget' });
+    const error = new Error(`Cannot verify independent fork copies within ${MAX_DETACH / MB} MiB`);
     error.code = 'SESSION_REAPER_FORK_HEADROOM';
-    error.reason = reason;
+    error.reason = 'detach-budget';
     throw error;
   }
-  function pump() {
-    if (stats.active || !queue.length) return;
-    const job = queue.shift(); stats.queued--; stats.queuedBytes -= job.bytes;
-    job.signal?.removeEventListener('abort', job.abort);
-    stats.active++; stats.maxActive = Math.max(stats.maxActive, stats.active);
-    const settled = () => { stats.active--; stats.reservedBytes = 0; pump(); };
-    // Reserve synchronously: another fork can enter before the next microtask.
-    stats.reservedBytes = job.needed;
-    Promise.resolve().then(job.run).then(result => { settled(); job.resolve(result); }, error => {
-      stats.failures++;
-      notify({ stage: 'failed', error: String(error?.message ?? error), queued: stats.queued });
-      settled();
-      job.reject(error);
-    });
+  function pressured(needed) {
+    return usage().heapUsed + needed + headroom > Math.min(heapLimit(), (cfg.pressureMB ?? 3200) * MB);
   }
-  function enqueue(run, signal, bytes, needed) {
-    return new Promise((resolve, reject) => {
-      signal?.throwIfAborted();
-      const job = { run, signal, bytes, needed, resolve, reject, abort() {
-        const at = queue.indexOf(job);
-        if (at < 0) return;
-        queue.splice(at, 1); stats.queued--; stats.queuedBytes -= bytes;
-        signal.removeEventListener('abort', job.abort);
-        reject(signal.reason);
-      } };
-      queue.push(job); stats.queued++; stats.queuedBytes += bytes;
-      signal?.addEventListener('abort', job.abort, { once: true });
-      pump();
-    });
+  async function enqueue(run, signal, bytes, needed) {
+    let waiting = true;
+    const leave = () => { waiting = false; stats.queued--; stats.queuedBytes -= bytes; };
+    stats.queued++; stats.queuedBytes += bytes;
+    try {
+      return await history.run('fork', signal, async () => {
+        leave();
+        stats.active++; stats.maxActive = Math.max(stats.maxActive, stats.active);
+        stats.reservedBytes = needed;
+        try {
+          const pressure = pressured(needed);
+          if (pressure) {
+            stats.pressureYields++;
+            clearHydration(); pool.trimIdle();
+            await yieldTurn();
+          }
+          signal?.throwIfAborted();
+          if (retired) throw new Error('Fork residency retired while queued; retry after the plugin reload');
+          return await run(pressure);
+        } catch (error) {
+          stats.failures++;
+          notify({ stage: 'failed', error: String(error?.message ?? error), queued: stats.queued });
+          throw error;
+        } finally { stats.active--; stats.reservedBytes = 0; }
+      });
+    } finally { if (waiting) leave(); }
   }
 
   function capture(header, options) {
@@ -273,9 +267,9 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
     if (Object.getPrototypeOf(data) !== persistedDataClass.prototype || concrete(data.service) !== target
       || cut > events.length || (header.parentSession !== undefined && header.parentSession !== parentId)
       || !Number.isSafeInteger(value(source, 'endSeq')) || value(source, 'endSeq') < 0 || value(source, 'endSeq') > cut) return decline('data-ownership');
-    const metadata = seed.length * 32 + 1024;
-    refuse(metadata);
-    const copied = new Array(seed.length), rebind = [], detach = [];
+    const metadata = seed.length * 8 + 1024;
+    const copied = new Array(seed.length), detach = [];
+    let rebind = 0;
     let prefixBytes = 0, copiedBytes = 0, copiedPrefix = 0, largest = 0;
     // Capture before the first await. The queue must never borrow caller-mutable
     // arrays/closers while it waits for the previous fork's durable publication.
@@ -287,7 +281,7 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
       if (same && ownsLazyEvent(event)) {
         bytes = value(event, '__bytes');
         if (!Number.isFinite(bytes) || bytes < 0) return decline('unweighed-view', i);
-        rebind.push(i);
+        rebind++;
       } else if (same && frozenJson(event, true)) {
         bytes = eventBytes(event);
       } else {
@@ -296,7 +290,7 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
         if (ownsLazyEvent(event) || value(event, '__lazy') === true) return decline('unverified-view', i);
         bytes = detachBytes(event, MAX_DETACH - copiedBytes);
         copiedBytes += bytes;
-        if (copiedBytes > MAX_DETACH) refuse(Infinity, 'detach-budget');
+        if (copiedBytes > MAX_DETACH) unsafeCopy();
         detach.push(i);
         if (i < cut) copiedPrefix++;
       }
@@ -308,9 +302,8 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
     if (cut < seed.length && (value(copied[cut], 'type') !== 'session/end-seed'
       || value(value(copied[cut], 'data'), 'inherited') !== true)) return decline('seed-marker', cut);
     const queued = metadata + copiedBytes;
-    const needed = seed.length * 48 + rebind.length * 384 + copiedBytes
+    const needed = seed.length * 48 + rebind * 384 + copiedBytes
       + (cfg.hydrationCacheMB ?? 64) * MB + Math.max(16 * MB, largest * 4);
-    refuse(stats.active ? queued : needed);
     for (const i of detach) {
       const snapshot = api.snapshot(copied[i]);
       if (snapshot === undefined) throw new TypeError(`Fork seed event ${i} is not losslessly JSON-serializable`);
@@ -325,7 +318,7 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
   async function validate(owner, plan, timing) {
     const { header, events, cut, signal } = plan;
     const log = { header, events, inheritedEventCount: cut };
-    const budget = cfg.sliceBudgetMs ?? 8, count = cfg.eventsPerSlice ?? 128;
+    const budget = cfg.sliceBudgetMs ?? 8, count = plan.pressure ? Math.min(16, cfg.eventsPerSlice ?? 128) : cfg.eventsPerSlice ?? 128;
     const resume = async () => {
       await yieldTurn();
       signal?.throwIfAborted();
@@ -338,7 +331,7 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
     if (!accept) {
       const checked = api.checkSessionLog(header.id, header, events, cut, 'shared-frozen');
       api.appendInheritedSeedMarker(checked);
-      for (const seq of plan.rebind) prove({ ...checked.events[seq] });
+      for (const event of checked.events) if (ownsLazyEvent(event)) prove({ ...event });
       api.validateSessionLog(header, checked.events, cut, 'shared-frozen', projections);
       timing.validationMs = performance.now() - started;
       return checked;
@@ -415,7 +408,7 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
     // Shared trees need only independent array/view metadata and bounded I/O,
     // not another complete decoded history. Count unpublished work separately.
     const needed = plan.needed;
-    refuse(0); stats.prefixBytes = plan.prefixBytes;
+    stats.prefixBytes = plan.prefixBytes;
     notify({ stage: 'start', id: header.id, events: events.length, prefixMB: plan.prefixBytes / MB,
       copiedPrefix: plan.copiedPrefix, copiedMB: plan.copiedBytes / MB,
       reservedMB: needed / MB, heapMB: usage().heapUsed / MB });
@@ -463,7 +456,7 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
       const indexStart = performance.now();
       // The transaction has committed. Cancellation after this point retains
       // the core's successful complete-commit semantics, not a false rollback.
-      if (plan.rebind.length) {
+      if (plan.rebind) {
         const file = backend.locate(log.header).path;
         const reader = getHandle ? getHandle(file, header.id) : pool.createHandle(file, {
           validate: makeEventGuard({ known: api.KNOWN_SESSION_EVENT_TYPES, adopt: api.adoptSessionEvent }, file), chunkBytes: 256 * 1024 });
@@ -478,7 +471,8 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
         }
         // Child events must no longer depend on the parent's file or reader.
         let start = performance.now(), n = 0;
-        for (const seq of plan.rebind) {
+        for (let seq = 0; seq < cut; seq++) {
+          if (!ownsLazyEvent(log.events[seq])) continue;
           log.events[seq] = Object.freeze(lazyEvent(log.events[seq], seq, reader.hydrate, plan.appendMarkers?.[seq] === 1));
           if (++n >= (cfg.eventsPerSlice ?? 128) || performance.now() - start >= (cfg.sliceBudgetMs ?? 8)) {
             await yieldTurn(); start = performance.now(); n = 0;
@@ -488,12 +482,12 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
       }
       timing.indexAndRebindMs = performance.now() - indexStart;
       const child = new persistedDataClass(log, owner, { handle, storedCount: log.events.length });
-      if (sliced && plan.rebind.length) {
+      if (sliced && plan.rebind) {
         timing.warmup = await warmStates(target, child, cfg, () => !retired && !signal?.aborted);
       }
-      stats.sharedForks++; stats.sharedEvents += cut - plan.copiedPrefix; stats.reboundEvents += plan.rebind.length;
+      stats.sharedForks++; stats.sharedEvents += cut - plan.copiedPrefix; stats.reboundEvents += plan.rebind;
       stats.copiedPrefixEvents += plan.copiedPrefix;
-      notify({ stage: 'complete', id: header.id, events: child.seq, rebound: plan.rebind.length,
+      notify({ stage: 'complete', id: header.id, events: child.seq, rebound: plan.rebind,
         shared: cut - plan.copiedPrefix, copiedPrefix: plan.copiedPrefix, sharedForks: stats.sharedForks,
         timing, elapsedMs: Date.now() - started, heapMB: usage().heapUsed / MB });
       return child;
@@ -513,7 +507,10 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
       const started = performance.now();
       const plan = capture(args[0], options);
       plan.captureMs = performance.now() - started;
-      if (!plan.declined) return enqueue(() => create(owner, plan), plan.signal, plan.queued, plan.needed);
+      if (!plan.declined) return enqueue(pressure => {
+        plan.pressure = pressure;
+        return create(owner, plan);
+      }, plan.signal, plan.queued, plan.needed);
       // Unknown/old-generation seeds preserve native detach semantics. Preflight
       // the ORIGINAL weight, not the much smaller post-reap resident estimate.
       stats.fallbackForks++;
@@ -528,15 +525,13 @@ export function createForkSeedHandler({ service, sessions, persistence, cfg, poo
       const needed = bytes * 2.2 + seed.length * 384 + (cfg.hydrationCacheMB ?? 64) * MB + 16 * MB;
       notify({ stage: 'snapshot-fallback', id: args[0]?.id, reason: plan.declined, seq: plan.seq,
         events: value(options, 'seed').length, requiredMB: needed / MB });
-      if (bytes > MAX_DETACH) refuse(Infinity, 'detach-budget');
-      if (stats.active || stats.queued) refuse(Infinity, 'busy');
-      refuse(needed);
-      stats.active++; stats.maxActive = Math.max(stats.maxActive, stats.active); stats.reservedBytes = needed;
-      const release = () => { stats.active--; stats.reservedBytes = 0; pump(); };
-      // Invoke immediately: a borrowed/unknown seed must be detached before its
-      // caller can mutate it, not deferred into a queue of mutable input arrays.
-      try { return Promise.resolve(next(args)).finally(release); }
-      catch (error) { release(); throw error; }
+      if (bytes > MAX_DETACH) unsafeCopy();
+      // Native fallback also waits. Snapshot synchronously so a caller cannot
+      // mutate its seed, header or provenance while another history is running.
+      const snapshot = api.checkSessionLog(args[0].id, args[0], seed.map(event =>
+        ownsLazyEvent(event) ? borrowEnvelope(event) : event), value(options, 'inheritedEventCount'), 'snapshot');
+      const detached = { ...options, seed: snapshot.events, parentSource: { ...options.parentSource } };
+      return enqueue(() => next([snapshot.header, detached]), detached.signal, bytes, needed);
     },
     retire() {
       retired = true; liveSessions = null; getHandle = null; emit = () => {};

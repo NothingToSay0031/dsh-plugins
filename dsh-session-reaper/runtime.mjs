@@ -5,12 +5,12 @@ import { isAbsolute, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createLedger, updateLedger, refreshResidency, tailWindow, planGlobalBudget, coldResidency, noteSubstitution } from './budget.mjs';
-import { createSliceRunner } from './scheduler.mjs';
+import { createHistoryQueue, createSliceRunner } from './scheduler.mjs';
 import { createLogIndexPool, createRetiredIndexCache } from './index-pool.mjs';
 import { clearHydration, createTelemetryWriter, hydrationStats, makeEventGuard, setHydrationLimit, substituteLog, surfaceFloor } from './lazy.mjs';
 import { resolveLegacySession, residencyFor, verifyDerivedCacheSession } from './residency.mjs';
 import { verifyDataSession } from './sessiondata-residency.mjs';
-import { installLazyOpen } from './lazy-open.mjs';
+import { installHistoryOpens, installLazyOpen } from './lazy-open.mjs';
 import { installForkCompat } from './fork-compat.mjs';
 import { installDataForkCompat } from './data-fork-compat.mjs';
 import { installBoundedPersistence } from './bounded-persistence.mjs';
@@ -50,6 +50,8 @@ function vocabulary() {
     guard.known = module.KNOWN_SESSION_EVENT_TYPES;
     guard.adopt = module.adoptSessionEvent;
     guard.resolved = !!guard.known && typeof guard.adopt === 'function';
+    guard.catalog = require('@deepseek-ai/dsh-session-format-catalog').sessionFormatCatalog;
+    guard.validateStoredEvents = require('@deepseek-ai/dsh-session-persistence').validateStoredEvents;
   } catch { /* unchanged eager open remains available */ }
   return guard;
 }
@@ -112,13 +114,18 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     } catch {}
   }
   setHydrationLimit(cfg.hydrationCacheSize, cfg.hydrationCacheMB * 1048576);
-  let uninstallLazyOpen = null;
+  let uninstallLazyOpen = null, uninstallHistoryOpens;
+  const history = createHistoryQueue();
   const handlesByFile = new Map();
   const forkSeeds = dataService && !cfg.dryRun ? createForkSeedHandler({ service: dataService,
-    sessions, persistence, cfg, pool, handleForFile, record, usage }) : null;
+    sessions, persistence, cfg, pool, handleForFile, record, usage, history }) : null;
   const uninstallForkCompat = dataService ? installDataForkCompat(dataService, { seedHandler: forkSeeds }) : installForkCompat(sessions, { Session });
   const uninstallWarmup = forkSeeds && uninstallForkCompat && forkSeeds.stats.sliced
     ? installRestoreWarmup(dataService, cfg, current, record) : null;
+  if (uninstallBounded && forkSeeds && uninstallForkCompat) {
+    uninstallLazyOpen = installLazyOpen({ ctx, cfg, pool, handleForFile, record, guard, history });
+    if (uninstallLazyOpen) uninstallHistoryOpens = installHistoryOpens(dataService, persistence, cfg, history);
+  }
   // New stores have no fork method: absence is no longer evidence of compatibility.
   // Offline fake stores without a data service retain their explicit test-only route.
   const forkReady = typeof uninstallForkCompat === 'function'
@@ -455,6 +462,7 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
       directory: uninstallDirectory ? { ...uninstallDirectory.stats } : null,
       switchReads: uninstallSwitch ? { ...uninstallSwitch.stats } : null,
       forkResidency: forkSeeds ? { ...forkSeeds.stats } : null,
+      historyQueue: { ...history.stats },
       skippedTicks, elapsedMs: now() - started };
   }
   const runner = createSliceRunner({ budgetMs: cfg.sliceBudgetMs, maxSteps: 64, current,
@@ -484,6 +492,7 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
     try { stopTimer?.(); } catch {}
     for (const dispose of listeners) try { dispose?.(); } catch {}
     try { uninstallLazyOpen?.(); } catch {}
+    try { uninstallHistoryOpens?.(); } catch {}
     try { uninstallWarmup?.(); } catch {}
     try { uninstallSwitch?.(); } catch {}
     try { uninstallDirectory?.(); } catch {}
@@ -510,7 +519,8 @@ export function applyGovernor(ctx, cfg, { version = '', Session = resolveLegacyS
   }
   record({ event: 'loaded', name: 'local-session-reaper', config: cfg, compatibility: { legacyResolved: !!Session,
     dataBacked, forkCompatible: forkReady, boundedPersistence: !!uninstallBounded,
-    forkResidency: !!forkSeeds, restoreWarmup: !!uninstallWarmup,
+    forkResidency: !!forkSeeds, historyQueue: !!uninstallHistoryOpens,
+    branchOpen: !!(uninstallLazyOpen && guard.catalog && guard.validateStoredEvents), restoreWarmup: !!uninstallWarmup,
     directory: !!uninstallDirectory, switchReads: !!uninstallSwitch,
     derivedCache: verifyDerivedCacheSession(Session) }, logFile,
     forcedGc: false, governor: true, liveProtection: !!agents,

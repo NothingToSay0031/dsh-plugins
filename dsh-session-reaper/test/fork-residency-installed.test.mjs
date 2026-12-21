@@ -11,6 +11,9 @@ import { createLogIndexPool } from '../index-pool.mjs';
 import { lazyEvent, clearHydration } from '../lazy.mjs';
 import { normalizeConfig } from '../config.mjs';
 import { installRestoreWarmup } from '../state-warmup.mjs';
+import { createHistoryQueue } from '../scheduler.mjs';
+import { installHistoryOpens, installLazyOpen } from '../lazy-open.mjs';
+import { makeEventGuard } from '../lazy.mjs';
 
 const installDir = process.env.DSH_INSTALL_DIR;
 const available = installDir && (process.versions.electron || !/\.asar(?:[\\/]|$)/i.test(installDir));
@@ -446,14 +449,17 @@ test('unknown snapshots cannot overlap shared forks and both routes release thei
     await sharedEntered.promise;
     assert.equal(f.handler.stats.active, 1);
     assert.ok(f.handler.stats.reservedBytes > 0);
-    const refused = unknown('unknown-overlap');
-    await assert.rejects(f.service.create(refused.header, refused.options),
-      error => error.code === 'SESSION_REAPER_FORK_HEADROOM');
+    const waiting = unknown('unknown-overlap');
+    const queued = f.service.create(waiting.header, waiting.options);
+    waiting.options.seed[1] = {};
     assert.deepEqual(storageIds, ['shared-inflight']);
     assert.equal(await f.backend.hasStoredJsonl('unknown-overlap'), false);
     sharedRelease.resolve();
     const sharedData = await shared;
     await sharedData.close();
+    const detached = await queued;
+    assert.deepEqual(detached.eventAt(1), f.values[1]);
+    await detached.close();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(f.handler.stats.active, 0);
     assert.equal(f.handler.stats.reservedBytes, 0);
@@ -476,13 +482,69 @@ test('unknown snapshots cannot overlap shared forks and both routes release thei
   }
 });
 
-test('insufficient heap headroom refuses a verified fork before any storage artifact', installed, async t => {
+test('low heap headroom triggers smaller batches without rejecting a verified fork', installed, async t => {
   const f = await setup(t, { usage: () => ({ heapUsed: 1000 * MB, rss: 1100 * MB }),
     heapLimit: () => 1024 * MB });
-  await assert.rejects(f.fork('no-headroom'));
-  assert.equal(await f.backend.hasStoredJsonl('no-headroom'), false);
+  const child = await f.fork('no-headroom');
+  assert.equal(await f.backend.hasStoredJsonl('no-headroom'), true);
+  assert.equal(f.handler.stats.pressureYields, 1);
+  assert.equal(f.handler.stats.refused, 0);
+  await child.close();
   assert.strictEqual(f.parent.eventAt(0), f.parentView);
   assert.equal(f.parent.seq, f.values.length);
+});
+
+test('many simultaneous forks finish with the original cut while earlier children remain open', installed, async t => {
+  const f = await setup(t, { usage: () => ({ heapUsed: 2940 * MB }) });
+  const work = Array.from({ length: 24 }, (_, i) => f.fork(`child-${i}`));
+  f.parent.append('user/message', message('later'), { surfaceOp: 'append' });
+  assert.equal(f.handler.stats.queued, 23);
+  const children = await Promise.all(work);
+  assert.equal(f.handler.stats.refused, 0);
+  assert.equal(f.handler.stats.maxActive, 1);
+  for (const child of children) {
+    assert.equal(child.inheritedEventCount, f.values.length);
+    assert.deepEqual(structuredClone(child.snapshotEvents(0, f.values.length)), f.values);
+    await child.close();
+  }
+});
+
+test('large inherited restores join the fork queue before native read and can fork again', installed, async t => {
+  const history = createHistoryQueue(), rows = [];
+  const f = await setup(t, { history });
+  const cfg = normalizeConfig({ lazyOpenMinMB: 1, dryRun: false });
+  const { randomBytes } = await import('node:crypto');
+  for (let i = 0; i < 36; i++) f.parent.append('user/message', message(`bulk${i}`, randomBytes(40000).toString('base64')), { surfaceOp: 'append' });
+  await f.data.flush();
+  const child = await f.fork('large-branch');
+  await child.close();
+  const api = host('@deepseek-ai/dsh-session');
+  const guard = { known: api.KNOWN_SESSION_EVENT_TYPES, adopt: api.adoptSessionEvent, resolved: true,
+    validateStoredEvents: host('@deepseek-ai/dsh-session-persistence').validateStoredEvents,
+    catalog: host('@deepseek-ai/dsh-session-format-catalog').sessionFormatCatalog };
+  const stop = installLazyOpen({ ctx: f.ctx, cfg, guard, pool: f.pool, history, record: row => rows.push(row),
+    handleForFile: file => f.pool.createHandle(file, { validate: makeEventGuard(guard, file) }) });
+  const stopOpen = installHistoryOpens(f.service, f.backend, cfg, history);
+  assert.ok(stop && stopOpen);
+  t.after(() => { stopOpen(); stop(); });
+  const release = deferred(), queued = deferred();
+  const run = history.run;
+  history.run = (kind, ...args) => { if (kind === 'open') queued.resolve(); return run(kind, ...args); };
+  const blocker = history.run('fork', undefined, () => release.promise);
+  const loading = f.service.open('large-branch', { mode: 'write' });
+  await Promise.race([queued.promise, loading]);
+  assert.equal(history.stats.queued, 1);
+  assert.equal(f.backend.tracker.writers.has('large-branch'), false);
+  release.resolve(); await blocker;
+  const data = await loading;
+  assert.equal(rows.find(x => x.event === 'branch-open')?.views, f.parent.seq, JSON.stringify(rows));
+  const restored = Session.fromData(data, { mode: 'restore' });
+  f.live.set(restored.id, restored);
+  assert.deepEqual(restored.deriveMessages(), f.parent.deriveMessages());
+  const second = await restored.readonlyView().fork('after-restore', { at: restored.seq - 1, meta: { parentSession: restored.id } });
+  assert.deepEqual(structuredClone(second.eventAt(48)), structuredClone(f.parent.eventAt(48)));
+  await second.close(); await data.close();
+  assert.equal(history.stats.active, null);
 });
 
 test('same-turn admission accounts for the active reservation and detached queued seed', installed, async t => {
@@ -498,10 +560,10 @@ test('same-turn admission accounts for the active reservation and detached queue
   };
   const second = mixed('fits-queue');
   assert.ok(f.handler.stats.queuedBytes >= 2 * MB);
-  await assert.rejects(mixed('too-many-copies'), { code: 'SESSION_REAPER_FORK_HEADROOM' });
-  const children = await Promise.all([first, second]);
+  const third = mixed('more-copies');
+  const children = await Promise.all([first, second, third]);
   assert.equal(children[1].eventAt(1).data.content[0].text.length, MB);
-  assert.equal(await f.backend.hasStoredJsonl('too-many-copies'), false);
+  assert.equal(await f.backend.hasStoredJsonl('more-copies'), true);
   assert.equal(f.handler.stats.queuedBytes, 0);
   assert.equal(f.handler.stats.reservedBytes, 0);
   await Promise.all(children.map(child => child.close()));

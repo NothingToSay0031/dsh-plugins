@@ -1,9 +1,11 @@
-# 会话回收 / Session reaper 0.15.0
+# 会话回收 / Session reaper 0.15.2
 
 纯插件的会话载荷驻留治理：磁盘日志保持完整，只把已可靠落盘的内存事件换成可回读视图；新写入使用有界编码。不修改 DSH 核心安装包，不关闭别的插件创建的 Agent，不截断历史、不改变模型消息。
 
 ## 这版解决什么
 
+- **分支和大日志排队**。创建 fork、打开大日志和直接解码大日志共用可取消的先进先出队列。每次处理一项，成功、取消或失败都会释放队列位置。分支在提交时固定历史切点，已完成的子会话可以继续并行运行。排队时间随前序任务耗时增加。
+- **分批恢复大分支**。对达到 `lazyOpenMinMB`（默认 16 MiB）、带父会话标志的完整 v4 Zstd 日志，逐帧解码并校验。继承区间内可直接回读的指定类型保留轻量视图，分支独有的后续事件仍驻留。文件变更、残帧或不兼容情况交回原生恢复。`branch-open` 记录总事件数及视图数。
 - **多会话列表**。在确认安装版 JSONL 接口兼容后，默认的目录查询并发数从 3 调到 12。其他并发设置不变。会话控制器可用时，空缓存可提前扫描目录和文件头。正式列表请求仍重新枚举项目和会话，合并尚未落盘的会话并复核文件版本。仅目录身份和时间戳不变时复用代际选择，最多 32,000 项，60 秒后重扫。单独打开、迁移、冲突检查走原生目录校验。卸载时还原接口和并发设置。
 - **对话切换**。同一未打开会话的多个并发请求可等待首次加载完成，最长 1 秒。各自通过原生读取器重新核对版本、活动状态、投影和取消。没有缓存正文副本。`directory-warmup`、`directory-list` 和周期中的 `switchReads` 分别记录预读、正式目录查询和观察请求计数。目录计时不包含界面绘制。
 - **长历史分支**。单个事件的多个惰性字段共用一次读取。按小批次将校验过的事件交给原生重放器，立即恢复临时日志中的轻量视图。自定义消息投影继续接收原始事件。`timing.reusedForReplay` 统计复用条数。
@@ -17,7 +19,7 @@
 
 - **缩短大历史 fork 的连续阻塞**。在通过兼容探测的安装版上，按 `sliceBudgetMs` 和 `eventsPerSlice` 让出事件循环，覆盖校验、不可变性检查、顺序重放、编码准备与子文件重绑。仍然只发布一次完整的子文件。已核实恢复边界时，原生收尾逻辑只扫描可能影响未完成步骤的历史。每份子文件仍包含完整继承前缀。
 - **限制 fork 创建期峰值**。核心原来会在子会话发布前两次深复制完整 seed。现在逐条核对父事件，只共享身份一致、已验证不可变的历史。崩溃恢复产生的未冻结收尾事件、调用方替换的普通事件和合成尾部各自独立快照并冻结，不修改父对象，也不会仅因一条普通事件而重复制整段历史。保留完整校验和单次原子持久化；返回前将懒事件绑定到子会话自己的文件。
-- **先检查空间，再复制和排队**。重放、写盘和索引阶段串行。准入计入当前堆、正在创建的 fork、排队元数据及其独立副本，默认另留 512 MiB 堆余量。每次 fork 需单独快照的事件估重合计上限 32 MiB，共享部分不受此上限限制。无法验证来源时只允许有界的原生快照；不可称量或超限会拒绝本次请求，不截断历史。可用不继承上下文的子代理处理独立任务。
+- **减少排队内存**。等待中的分支只保留已固定的历史及必要的独立快照，重绑时直接扫描继承区间。堆余量紧张时释放插件缓存，减少每批校验的事件数。继承事件总量和堆余量均不触发拒绝。无法共享的可变或外部输入仍须能安全快照，独立复制估重上限为 32 MiB。
 - **适配 DSH 0.3.0-rc.2 的 SessionData 数据所有权**。同时替换 `Session.log` 与 `SessionData.events`，失效数据层的快照缓存；异步读取、只读 view、后续追加看到相同事件。保留 State Map 和插件投影状态。
 - **修复完整历史 fork 的编码 OOM**。JSONL 后端仍在原来的临时文件／fsync／原子发布与 append 回滚事务里写入，但逐块编码、压缩和写入，普通编码块最多 1 MiB；单个超大事件独立保真写入并计数。不会拼出数百 MiB 的全历史字符串，不截断 seed 或禁止 fork。
 - **修复长运行会话绕过驻留窗口**。明确处于 running 的会话也会把已退出当前 surface、已落盘的旧事件转为按需读取；不再因整个 Agent 活跃而把几十万条历史全部留在内存。
@@ -94,11 +96,12 @@
 | indexCacheSize / indexCacheMB | 64 / 64 | 索引池条目数／估算字节预算 |
 | hydrationCacheSize / hydrationCacheMB | 256 / 64 | 回读载荷条目／保守字节预算 |
 | pressureMB | 3200 | 高压下优先冷会话并释放插件 I/O／水合缓存，不强制 GC、不突破 active 当前上下文保护 |
-| forkHeadroomMB | 512 | fork 创建前保留的堆余量，至少 64 MiB；认证共享分叉串行，空间不足明确拒绝本次创建而不让 Host 中止 |
+| forkHeadroomMB | 512 | 预计剩余堆空间低于此值时，清理缓存并缩小校验批次 |
 | types | 大载荷类型列表 | 允许懒化的类型；支持 `'*'`，默认保留小型 bookkeeping |
 | logFile / indexCacheDir | 空 | 默认 `$DSH_HOME/logs/session-reaper.jsonl` / `$DSH_HOME/cache/session-reaper-index` |
 | lazyLogFile | 空 | 专门指定回读日志，仅适合定向测试 |
-| lazyOpen | false | 保留旧 opt-in 功能；默认 eager 让出式打开，避免把解压搬进同步 Session 构造 |
+| lazyOpen | false | 普通会话的按需打开开关。大分支的继承区间独立采用分批恢复 |
+| lazyOpenMinMB | 16 | 进入大日志队列、尝试分批恢复的压缩文件大小阈值 |
 
 `triggerMB` 为旧配置兼容值，全局记账不会因 heap 尚未达到旧触发值而跳过。
 
@@ -117,7 +120,8 @@
 - `compatibility`（loaded 行）：`dataBacked`、`forkCompatible`、`boundedPersistence`、`derivedCache`；不再把“store 没有 fork 方法”误判为 fork 已兼容。
 - `persistenceEncoding`：编码块数、最大块字节数、超过块上限的单事件数。
 - `forkResidency.sliced` 指示分片兼容探测，`tailScans` 计数已缩短的前置恢复扫描。`fork-residency` 完成行的 `timing` 分列 `captureMs`、`checkAndFreezeMs`、`surfaceMs`、`persistMs`、`indexAndRebindMs`、`validationSlices` 和 `maxValidationSliceMs`。`elapsedMs` 从出队开始，不含前置恢复、同步采集及排队。`maxValidationSliceMs` 只覆盖验证和重放。同步采集、单个大对象、超大未结束步骤、压缩帧处理、磁盘与 GC 仍可能超过预算。
-- `forkResidency`：active、queued、queuedBytes、reservedBytes、prefixBytes、sharedForks、sharedEvents、copiedPrefixEvents、reboundEvents、fallbackForks、refused、failures、detachLimitMB。核实共享成功应看同一 boot 下 `fork-residency` 的 `complete` 及 `sharedForks` 增量。`shared` 不含独立复制的 `copiedPrefix`，`rebound` 是重绑子文件的懒事件数。`snapshot-fallback` 表示尝试回退，`headroom-refused` 区分 heap、busy、detach-budget。
+- `forkResidency` 中 `sharedForks` 统计完成的共享分支，`reboundEvents` 统计已重绑的事件，`pressureYields` 统计高压下的让出次数。`snapshot-fallback` 表示原生快照回退，`detach-budget` 标明无法安全独立复制的输入。
+- `historyQueue` 中 `active` 标识正在处理的任务，`queued` 与 `peakQueued` 是当前和峰值排队数，`waitMs` 为累计等待毫秒数，`completed` 和 `cancelled` 分别统计成功及排队中取消的任务。
 
 常见 mode：`active` / `hot`（受保护）、`active-archive`（运行中旧历史归档）、`resident`（无需处理）、`lazy`、`dry-run`、`indexing`、`index-deferred`、`cycle-deferred`、`work-deferred`、`lazy-unavailable`、`residency-api-required`、`persistence-api-required`、`persistence-retained`（尚有不可安全释放的写句柄前缀）、`changed`、`error`。
 

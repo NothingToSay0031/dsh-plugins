@@ -24,7 +24,9 @@ import zlib from 'node:zlib';
 import { getHeapStatistics } from 'node:v8';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { lazyOpenEvent, zstdFrameEnd } from './lazy.mjs';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
+import { freezeDeep, lazyEvent, lazyOpenEvent, zstdFrameEnd } from './lazy.mjs';
 
 /** The format generation this plugin's envelope assumptions are verified against. */
 const SESSION_FORMAT_VERSION = 4;
@@ -34,6 +36,79 @@ const MAX_HEADER_FRAME_BYTES = 64 * 1024 * 1024;
 /** One wrapper per backend across reloads: each install replaces the previous, and every wrapper
  * falls back to the TRUE original, so a superseded instance's dispose cannot clobber a newer one. */
 const SLOT = Symbol.for('dsh-session-reaper.lazy-open');
+const MB = 1048576;
+
+// Queue before readStableJsonlFile allocates a compressed buffer or a writer
+// takes a lease. A stale size hint only affects scheduling, never file selection.
+export function installHistoryOpens(service, backend, cfg, history) {
+  const original = service && Object.getPrototypeOf(service)?.open;
+  if (typeof original !== 'function' || Object.hasOwn(service, 'open') || !Object.isExtensible(service)
+    || !original.toString().includes('this.openWrite(id, options.signal)')
+    || !original.toString().includes('this.openRead(id, options.signal)') || !backend?.findLog) return null;
+  async function open(id, options) {
+    this.assertLive(id);
+    const signal = options?.signal;
+    signal?.throwIfAborted();
+    let large = false;
+    try {
+      const selection = await backend.findLog(id, signal);
+      large = !!selection && (await fs.promises.stat(selection.sourcePath)).size >= cfg.lazyOpenMinMB * MB;
+    } catch { /* Native open owns missing/legacy/corrupt path diagnostics. */ }
+    signal?.throwIfAborted();
+    return large ? history.run('open', signal, () => original.call(this, id, options)) : original.call(this, id, options);
+  }
+  Object.defineProperty(service, 'open', { value: open, configurable: true, writable: true });
+  return () => { if (service.open === open) delete service.open; };
+}
+
+function currentRevision(file) {
+  const stat = fs.statSync(file, { bigint: true });
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
+// Retain real identity fields and a measured weight, so a restored branch can
+// itself fork. Validate all complete v4 rows before publishing the frozen array.
+async function restoreBranch(buffer, meta, handle, shape, cut, signal, cfg, guard, backend) {
+  const catalog = guard.catalog;
+  if (catalog?.currentVersion !== SESSION_FORMAT_VERSION || !guard.validateStoredEvents) return null;
+  const location = backend.locate(meta);
+  const types = cfg.types === '*' ? null : new Set(cfg.types);
+  let restore, events, since = performance.now(), processed = 0, views = 0;
+  for (let offset = 0; offset < buffer.length;) {
+    const end = zstdFrameEnd(buffer, offset);
+    if (end <= offset) return null;
+    const text = zlib.zstdDecompressSync(buffer.subarray(offset, end)).toString('utf8');
+    offset = end;
+    if (!text) continue;
+    if (!text.endsWith('\n')) return null;
+    if (!restore) {
+      if (text.indexOf('\n') !== text.length - 1) return null;
+      restore = catalog.createRestore(JSON.parse(text), { validation: 'structural' });
+      events = restore.collector?.values;
+      if (!Array.isArray(events) || events.length || restore.header.id !== meta.id) return null;
+      continue;
+    }
+    for (const line of text.slice(0, -1).split('\n')) {
+      const seq = events.length, row = JSON.parse(line);
+      restore.decodeRow(row);
+      if (events.length !== seq + 1 || row.seq !== seq || events[seq].seq !== seq) return null;
+      const [event] = guard.validateStoredEvents(meta, [events[seq]], location);
+      // v4 can expand compact source ranges. Keep transformed rows resident
+      // unless a raw index read would return the same event field for field.
+      if (seq < cut && (!types || types.has(event.type)) && (event === row || isDeepStrictEqual(event, row))) {
+        events[seq] = Object.freeze(lazyEvent(event, seq, handle.hydrate));
+        views++;
+      } else events[seq] = freezeDeep(event);
+      if (++processed >= cfg.eventsPerSlice || performance.now() - since >= cfg.lazyOpenBudgetMs) {
+        await yieldTurn(); signal?.throwIfAborted(); since = performance.now(); processed = 0;
+      }
+    }
+  }
+  if (!restore || events.length !== shape.events) return null;
+  const result = restore.finish();
+  if (result.inheritedEventCount !== cut || result.events !== events) return null;
+  return { events, views };
+}
 
 /** Header keys the host's `isHeaderLine` accepts; any other key makes the header malformed. */
 const HEADER_KEYS = new Set(['type', 'version', 'id', 'createdAt', 'isSeeded', 'delegationDepth', 'cwd', 'parentSession', 'origin', 'agentPreset']);
@@ -164,7 +239,7 @@ function readHeaderLine(file) {
  *   `handleForFile` creates so both paths validate identically. Created internally when omitted.
  * @returns an uninstall function, or null when the backend is absent or not the jsonl backend.
  */
-export function installLazyOpen({ ctx, cfg, pool, handleForFile, record, guard }) {
+export function installLazyOpen({ ctx, cfg, pool, handleForFile, record, guard, history }) {
   let backend;
   try {
     backend = ctx.get('sessionPersistence');
@@ -176,7 +251,9 @@ export function installLazyOpen({ ctx, cfg, pool, handleForFile, record, guard }
   // Restoring the raw decoder must not retain a proxy bound to the disposed plugin context.
   backend = backend[Symbol.for('cordis.original')] ?? backend;
 
-  const slot = backend[SLOT] ?? { original: backend.decodeStoredLog };
+  if (history && (backend.compression !== 'zstd' || !backend.decodeStoredLog.toString().includes('this.readZstdPrefix(buffer, signal)')
+    || Object.hasOwn(backend, 'decodeStoredLog'))) return null;
+  const slot = backend[SLOT] ?? { original: backend.decodeStoredLog, own: Object.hasOwn(backend, 'decodeStoredLog') };
   backend[SLOT] = slot;
   const vocab = guard ?? { known: null, adopt: null, resolved: false };
   const minBytes = Math.max(1, cfg.lazyOpenMinMB) * 1048576;
@@ -186,6 +263,11 @@ export function installLazyOpen({ ctx, cfg, pool, handleForFile, record, guard }
    * Every refusal path is deliberately silent: the original decode owns the exact diagnostics.
    */
   const tryLazy = async (file, expectedId, buffer, revision, signal) => {
+    const meta = metaFromHeaderLine(readHeaderLine(file));
+    if (meta === null || meta.id !== expectedId) return null;
+    const branch = history && meta.isSeeded && meta.parentSession !== undefined;
+    if (history && !branch && !cfg.lazyOpen) return null;
+    if (branch && currentRevision(file) !== revision) return null;
     // Resolve the host vocabulary once, from the host caller's module URL on this stack. Without it
     // the lazy path cannot reproduce the host's unknown-type refusal, so it must not serve at all.
     if (!vocab.resolved) {
@@ -234,8 +316,6 @@ export function installLazyOpen({ ctx, cfg, pool, handleForFile, record, guard }
     if (!shape.dense) return null;
     if (shape.events !== shape.lastSeq + 1) return null;
 
-    const meta = metaFromHeaderLine(readHeaderLine(file));
-    if (meta === null || meta.id !== expectedId) return null;
     // The inherited cut is the seq of the LAST `session/end-seed` marker tagged inherited, and the
     // header's isSeeded flag must agree with the markers' presence — the same rule the format
     // codec's finish() enforces. A disagreement falls back so the original refusal surfaces.
@@ -250,6 +330,18 @@ export function installLazyOpen({ ctx, cfg, pool, handleForFile, record, guard }
     if (meta.isSeeded !== hasInherited) return null;
     if (typeof backend.assertStoredIdentity === 'function') {
       await backend.assertStoredIdentity(file, SESSION_FORMAT_VERSION, meta, expectedId, signal);
+    }
+
+    if (branch) {
+      const result = await restoreBranch(buffer, meta, handle, shape, cut, signal, cfg, vocab, backend);
+      signal?.throwIfAborted();
+      if (!result || currentRevision(file) !== revision) return null;
+      pool.use(handle, index => index.saveCache());
+      const stored = { status: 'current', meta, eventState: 'shared-frozen', events: Object.freeze(result.events),
+        tornTruncateTo: undefined, recoveredTail: [], inheritedEventCount: cut, revision };
+      backend.memoizeStoredLog(expectedId, stored);
+      record({ event: 'branch-open', id, events: stored.events.length, views: result.views });
+      return stored;
     }
 
     // The handle's hydrate already applies the shared guard (vocabulary refusal, the retired shape,
@@ -295,7 +387,7 @@ export function installLazyOpen({ ctx, cfg, pool, handleForFile, record, guard }
     return stored;
   };
 
-  const wrapped = async function lazyDecodeStoredLog(file, expectedId, buffer, revision, signal) {
+  const decode = async function lazyDecodeStoredLog(file, expectedId, buffer, revision, signal) {
     if (buffer.byteLength >= minBytes && file.endsWith('.zstd')) {
       const startedAt = Date.now();
       try {
@@ -312,6 +404,7 @@ export function installLazyOpen({ ctx, cfg, pool, handleForFile, record, guard }
           return stored;
         }
       } catch (error) {
+        signal?.throwIfAborted();
         if (signal?.aborted !== true) {
           record({ event: 'lazy-open-error', id: String(expectedId), error: String(error?.message ?? error).slice(0, 200) });
         }
@@ -320,6 +413,12 @@ export function installLazyOpen({ ctx, cfg, pool, handleForFile, record, guard }
     return slot.original.call(this, file, expectedId, buffer, revision, signal);
   };
 
+  function wrapped(file, expectedId, buffer, revision, signal) {
+    if (history && buffer.byteLength >= minBytes && file.endsWith('.zstd')) {
+      return history.run('decode', signal, () => decode.apply(this, arguments));
+    }
+    return decode.apply(this, arguments);
+  }
   backend.decodeStoredLog = wrapped;
   slot.current = wrapped;
   record({ event: 'lazy-open-installed', minMB: cfg.lazyOpenMinMB });
@@ -327,7 +426,10 @@ export function installLazyOpen({ ctx, cfg, pool, handleForFile, record, guard }
     // A newer instance may have replaced us; its wrapper already falls back to the true original,
     // so restoring here would only clobber it.
     if (slot.current === wrapped) {
-      backend.decodeStoredLog = slot.original;
+      if (backend.decodeStoredLog === wrapped) {
+        if (slot.own) backend.decodeStoredLog = slot.original;
+        else delete backend.decodeStoredLog;
+      }
       delete backend[SLOT];
     }
   };
