@@ -1,37 +1,34 @@
 # 从此处分支 / Branch here
 
-独立的 DSH Client 插件，在输入框左下角的“+”菜单中增加“从此处分支”。也可以输入 `/fork-here`。操作会从当前客户端已观察到的最新已提交事件创建分支，并打开新会话。
+在同一个工作区里，你可以从当前进度继续探索，也可以回到一条已发消息之前，改好原文再发。
 
-## 行为
+## 从当前进度创建分支
 
-- 读取当前会话事件窗口中的最新持久事件序号作为精确 `atSeq`；不把尚未提交的实时流片段当作切点。
-- 使用 DSH 的 `uiWorkspace.forkSession`，保留 Host 的 SessionData fork、标题递增、工作区挂接和权限校验流程。Host 会在 fork 时为未结束 turn 补齐边界事件。
-- fork 在 Host 上经由 Session Controller 创建，因此已启用的 `session-reaper` 会执行其 fork 准入、堆余量和有界副本保护。插件不复制历史或自行构造 Session。
-- 同一源会话正在 fork 时，后续点击会被忽略，不会创建并行副本。操作失败时会显示原因；部分成功的错误会发到已打开的分支，若无法打开分支，则在原会话说明分支已创建并提供其 ID，方便从侧栏打开。
+在输入框的「+」菜单中选择「从此处分支」，或输入 `/fork-here`。插件从客户端已看到的最后一条持久事件创建分支并打开。原会话保留，正在运行的任务继续由原会话管理。
 
-## 安装
+## 撤回一条消息
 
-在 DSH 的 **插件 → 添加插件**中选择本目录。
+1. 把指针移到自己发出的消息上，点击「复制」旁的回转箭头「撤回」。也可以用 Tab 聚焦，按 Enter 打开确认框。
+2. 点「确定」后，插件先归档原会话，请求 DSH 停止该会话的活动，包括子代理、后台命令和相关提醒。点「取消」、关闭按钮、遮罩或按 Esc 可以放弃确认。
+3. 归档成功后，插件从该消息发送前的位置创建新会话，把原文放进输入框，等你编辑和发送。第一条消息之前没有事件时，使用原工作区和可用的助手预设创建空会话。
 
-## 已核对
+归档保留原会话的历史和原有文字草稿。新会话只继承切点以前的会话记录。已执行的文件修改和外部操作不会回滚。新旧会话共享工作目录，停止请求也不能保证外部进程已经退出。
 
-运行时 Client Service 检查确认 `uiWorkspace.forkSession` 支持 `atSeq`；Host 源码确认 fork 在发布前解析父会话工作区并附加子会话。启用 `session-reaper` 时，fork 会执行其内存准入策略。
+- 只恢复文字，图片和文件需要重新添加。只有附件的消息无法撤回。请先处理正在发送、排队的消息和草稿里的未发送附件。
+- 仅在有分支、归档和恢复权限的主会话中提供撤回。撤回首条消息需要创建空会话时，插件会在归档前检查新建权限。遇到同一轮里的多条输入或会带入未处理消息的切点，插件会提示并保留原会话。
+- 新会话已创建却未能加入原工作区时，插件会打开该会话、恢复文字并提示你检查工作区。
+- 归档失败时不再新建会话。新建或回填草稿失败时，插件会尝试恢复原会话。已停止的任务可能需要手动重启。若分支已经创建，重试前先检查侧栏。
+
+## 安装与检查
+
+在插件目录运行 `pnpm install --ignore-scripts`，再通过 DSH「插件 → 添加插件」选择该目录。本地链接安装需保留插件目录及依赖。旧版独立 Rewind 可卸载，避免重复按钮。
+
+运行 `pnpm run check` 和 `pnpm test` 检查语法和切点投影。在桌面版的 Node 模式下运行 `test/rewind.test.js` 还会检查安装版分支历史和客户端流程。测试不连接真实会话。
 
 ## English
 
-This standalone DSH Client plugin adds **Branch here** to the composer **+** menu. You can also enter `/fork-here`. It creates a branch from the latest committed event observed by the current Client and opens the new Session.
+**Branch here** in the composer **+** menu or `/fork-here` opens a branch at the latest committed event observed by the client. The original conversation and its work remain available.
 
-### Behavior
+**Retract** next to Copy on a sent message opens a confirmation dialog. Confirm to archive the conversation and ask DSH to stop its work, then open a new conversation immediately before the selected message. Its text is restored as an unsent draft. Reattach files and images manually. The original text draft stays with the archived conversation. Cancel or press Escape to leave the conversation unchanged.
 
-- The fork cut is the greatest durable event sequence in the current Session event window. Live assistant chunks are excluded.
-- The plugin calls DSH `uiWorkspace.forkSession`, preserving Host SessionData creation, title handling, workspace attachment and permission checks. The Host balances an unfinished turn at the fork boundary.
-- The Host Session Controller performs the fork, so an enabled `session-reaper` applies its fork admission, heap-headroom check and bounded-copy policy. The plugin never copies history or constructs a Session.
-- Repeated activation while the same source Session is being forked is ignored, so it cannot start a parallel copy. Failure notices are routed to the source or the visible child Session as appropriate.
-
-### Install
-
-In DSH, choose **Plugins → Add plugin** and select this directory.
-
-### Verified APIs
-
-Runtime Client Service inspection confirmed `uiWorkspace.forkSession` accepts `atSeq`. Host source inspection confirmed that fork resolves the source Workspace and attaches the child before publishing success. When `session-reaper` is enabled, its fork admission policy applies.
+Both actions use DSH’s session APIs and share the original working directory. Neither rolls back file changes or external actions. The plugin rejects unsafe cuts and tries to restore the original conversation if creating or opening the new draft fails. Stopped tasks may need to be restarted.

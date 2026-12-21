@@ -1,11 +1,11 @@
 {
   "name": "@local/dsh-branch-here",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "license": "MIT",
-  "description": "Create and open a same-workspace session branch from the latest committed event in the composer menu.",
-  "engines": { "dsh": "^0.3.0-rc.2" },
+  "description": "Branch from the latest event or retract a sent message and edit it in a new conversation after archiving the original.",
+  "engines": { "dsh": "^0.3.0-rc.3" },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -13,14 +13,24 @@
     "./icon": "./icon.svg"
   },
   "files": ["index.js", "client.js", "cordis.patch.yml", "locale/*.json", "icon.svg", "README.md"],
+  "dependencies": { "zod": "4.6.7" },
+  "scripts": {
+    "check": "node --check index.js && node --check client.js",
+    "test": "node --test test/*.test.js"
+  },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {
       "platform": "web",
       "immediately": true,
       "inject": [
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-api-workspace-controller",
+        "@deepseek-ai/dsh-client-ui-chat",
         "@deepseek-ai/dsh-client-ui-commands",
         "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-theme",
         "@deepseek-ai/dsh-client-ui-workspace",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-api-session-controller",
