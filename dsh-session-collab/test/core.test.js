@@ -84,7 +84,7 @@ test('named model accepts provider/model and display-name aliases',async()=>{con
 test('named model outside the candidate models is refused before any Session exists',async()=>{const f=fixture();await assert.rejects(f.service.createSession(f.a,{title:'Off',model:'off',request_id:'named-off'}),e=>e.code==='MODEL_NOT_ALLOWED');await assert.rejects(f.service.createSession(f.a,{title:'Unknown',model:'test/unknown',request_id:'named-unknown'}),e=>e.code==='MODEL_NOT_ALLOWED');assert.equal(f.counts().creates,0);});
 test('named model requires a qualified id when duplicate providers exist',async()=>{const f=fixture();f.ctx.llm.listProviders=()=>[{id:'test'},{id:'other'}];const stored=f.service.modelSettings();await f.domain.global.set({...stored,version:3,candidates:[{provider:'test',model:'middle',allowedEfforts:['high','low'],reasoningEffort:'high'},{provider:'other',model:'middle',allowedEfforts:['high','low'],reasoningEffort:'high'}],default:{provider:'test',model:'middle'}});await assert.rejects(f.service.createSession(f.a,{title:'Ambiguous',model:'middle',request_id:'named-ambiguous'}),e=>e.code==='MODEL_AMBIGUOUS');assert.equal(f.counts().creates,0);const picked=await f.service.createSession(f.a,{title:'Qualified',model:'other/middle',request_id:'named-qualified'});assert.equal(f.agents.get([...f.agents.keys()].find(id=>id.startsWith('session-collab-'))).options.provider,'other');assert.equal(Object.hasOwn(picked,'selection'),false);});
 test('creation uses the candidate default effort and refuses efforts outside the allowed set',async()=>{const f=fixture();const made=await f.service.createSession(f.a,{title:'Candidate default effort',model:'middle',request_id:'effort-default'});assert.equal(made.status,'created');assert.equal(f.agents.get([...f.agents.keys()].find(id=>id.startsWith('session-collab-'))).options.reasoningEffort,'high');const low=await f.service.createSession(f.a,{title:'Allowed low',capability:2,reasoning_effort:'low',request_id:'effort-low'});assert.equal(low.status,'created');await assert.rejects(f.service.createSession(f.a,{title:'Not allowed',model:'middle',reasoning_effort:'max',request_id:'effort-not-allowed'}),e=>e.code==='EFFORT_NOT_ALLOWED'&&/high, low/.test(e.message));await assert.rejects(f.service.createSession(f.a,{title:'No reasoning',model:'small',reasoning_effort:'max',request_id:'effort-none'}),e=>e.code==='EFFORT_NOT_ALLOWED');assert.equal(f.counts().creates,2);});
-test('creation refuses both capability and model, and no selection uses the default candidate',async()=>{const f=fixture();await assert.rejects(f.service.createSession(f.a,{title:'Both',capability:2,model:'small',request_id:'both'}),e=>e.code==='INVALID_INPUT');const plain=await f.service.createSession(f.a,{title:'Default route',request_id:'neither'});assert.equal(plain.status,'created');const record=[...f.requests.entries()].map(([,record])=>record).find(record=>record.kind==='create');assert.equal(record.capability,undefined);assert.equal(record.selection.model,'small');assert.equal(f.agents.get([...f.agents.keys()].find(id=>id.startsWith('session-collab-'))).options.model,'small');assert.equal(f.counts().creates,1);});
+test('no selection uses the default candidate',async()=>{const f=fixture();const plain=await f.service.createSession(f.a,{title:'Default route',request_id:'neither'});assert.equal(plain.status,'created');const record=[...f.requests.entries()].map(([,record])=>record).find(record=>record.kind==='create');assert.equal(record.capability,undefined);assert.equal(record.selection.model,'small');assert.equal(f.agents.get(plain.sessionId).options.model,'small');assert.equal(f.counts().creates,1);});
 test('unknown Agent preset is rejected before creating a Session',async()=>{const f=fixture();f.ctx.agentPresets.resolve=async id=>{if(id==='missing')throw new Error('unknown preset');return{id:id||'standard'};};await assert.rejects(f.service.createSession(f.a,{title:'Unknown preset',capability:2,request_id:'preset-unknown',agent_preset:'missing'}),e=>e.code==='PRESET_NOT_FOUND');assert.equal(f.counts().creates,0);});
 test('models defaults include only a preset needed to create a collaborator',async()=>{const f=fixture();const models=await f.service.models(f.a);assert.equal(models.defaultPreset,'standard');assert.equal(Object.hasOwn(models,'presets'),false);assert.equal(Object.hasOwn(models.models[0],'efforts'),false);});
 test('candidate order defines capability and the default candidate is flagged',async()=>{
@@ -149,3 +149,82 @@ test('discover accepts an exact session id and always returns sessionId',async()
 test('send targets an exact session id and bypasses duplicate-name confirmation',async()=>{const f=fixture();f.makeAgent('c','Backend');f.spaces.get('wa').sessionIds.push('c');const sent=await f.service.send(f.a,{target_session_id:'c',text:'hi',request_id:'by-id'});assert.equal(sent.status,'accepted');assert.equal(sent.peer,'Backend');assert.equal(f.emitted.length,1);assert.equal(f.emitted[0][1],'c');const record=[...f.requests.entries()].map(([,r])=>r)[0];assert.equal(record.resolutionBasis,'session-id');assert.equal(record.targetSelector.sessionId,'c');assert.equal(record.targetSelector.name,null);assert.equal(record.to,'c');const again=await f.service.send(f.a,{target_session_id:'c',text:'hi',request_id:'by-id'});assert.equal(again.id,sent.id);assert.equal(f.emitted.length,1);await assert.rejects(f.service.send(f.a,{target_session_id:'b',text:'hi',request_id:'by-id'}),e=>e.code==='IDEMPOTENCY_CONFLICT');});
 test('session id targeting rejects unknown or self ids',async()=>{const f=fixture();await assert.rejects(f.service.send(f.a,{target_session_id:'missing',text:'x',request_id:'no-such'}),e=>e.code==='TARGET_NOT_FOUND');await assert.rejects(f.service.send(f.a,{target_session_id:'a',text:'x',request_id:'self'}),e=>e.code==='SELF_SEND');assert.equal(f.emitted.length,0);});
 test('send wakes a closed Session addressed by id',async()=>{const f=fixture();f.makeClosed('cold','Old title');const sent=await f.service.send(f.a,{target_session_id:'cold',text:'hi',request_id:'wake-by-id'});assert.equal(sent.status,'accepted');assert.equal(f.agents.has('cold'),true);assert.equal(f.emitted.length,1);});
+test('creation accepts an agreeing capability and model, including model aliases', async () => {
+  const f = fixture();
+  const cases = [
+    { input: { capability: 1, model: 'small' }, expected: 'small', effort: undefined },
+    { input: { capability: 2, model: 'test/middle' }, expected: 'middle', effort: 'high' },
+    { input: { capability: 3, model: ' LARGE ', reasoning_effort: 'max' }, expected: 'large', effort: 'max' },
+  ];
+  for (const [index, item] of cases.entries()) {
+    const made = await f.service.createSession(f.a, { title: `Agreeing ${index}`, request_id: `agreeing-${index}`, ...item.input });
+    assert.equal(made.status, 'created');
+    const record = [...f.requests.entries()].map(([, stored]) => stored).find(stored => stored.kind === 'create' && stored.to === made.sessionId);
+    assert.equal(record.capability, item.input.capability);
+    assert.equal(record.selection.provider, 'test');
+    assert.equal(record.selection.model, item.expected);
+    assert.equal(record.selection.reasoningEffort, item.effort);
+    const fresh = f.agents.get(made.sessionId);
+    assert.equal(fresh.options.provider, 'test');
+    assert.equal(fresh.options.model, item.expected);
+    assert.equal(fresh.options.reasoningEffort, item.effort);
+  }
+  assert.equal(f.counts().creates, 3);
+});
+test('creation rejects capability and model that select different candidates without side effects', async () => {
+  const f = fixture();
+  await assert.rejects(
+    f.service.createSession(f.a, { title: 'Disagreeing pair', capability: 2, model: 'test/large', request_id: 'disagreeing' }),
+    error => error.code === 'INVALID_INPUT'
+      && error.message.includes('capability 2 selects test/middle')
+      && error.message.includes('model "test/large" selects test/large'),
+  );
+  assert.equal(f.counts().creates, 0);
+  assert.equal(f.requests.size, 0);
+});
+test('a paired selection still validates candidate bounds, allowed models and efforts', async () => {
+  const f = fixture();
+  await assert.rejects(
+    f.service.createSession(f.a, { title: 'Bad rank', capability: 4, model: 'test/large', request_id: 'paired-rank' }),
+    error => error.code === 'CAPABILITY_UNAVAILABLE',
+  );
+  await assert.rejects(
+    f.service.createSession(f.a, { title: 'Bad model', capability: 2, model: 'test/off', request_id: 'paired-model' }),
+    error => error.code === 'MODEL_NOT_ALLOWED',
+  );
+  await assert.rejects(
+    f.service.createSession(f.a, { title: 'Bad effort', capability: 2, model: 'middle', reasoning_effort: 'max', request_id: 'paired-effort' }),
+    error => error.code === 'EFFORT_NOT_ALLOWED',
+  );
+  assert.equal(f.counts().creates, 0);
+  assert.equal(f.requests.size, 0);
+});
+test('a capability/model pair that no longer agrees after reordering is refused until refreshed', async () => {
+  const f = fixture(), before = await f.service.models(f.a);
+  const small = before.models.find(row => row.model === 'test/small');
+  assert.equal(small.capability, 1);
+  const stored = f.service.modelSettings();
+  await f.service.saveModels({ revision: stored.revision, default: { provider: 'test', model: 'large' }, candidates: [stored.candidates[2], stored.candidates[0], stored.candidates[1]] });
+  await assert.rejects(
+    f.service.createSession(f.a, { title: 'Stale pair', capability: small.capability, model: small.model, request_id: 'stale-pair' }),
+    error => error.code === 'INVALID_INPUT'
+      && error.message.includes('capability 1 selects test/large')
+      && error.message.includes('model "test/small" selects test/small'),
+  );
+  assert.equal(f.counts().creates, 0);
+  assert.equal(f.requests.size, 0);
+  const refreshed = await f.service.models(f.a), large = refreshed.models.find(row => row.model === 'test/large');
+  assert.equal(large.capability, 1);
+  const made = await f.service.createSession(f.a, { title: 'Refreshed pair', capability: large.capability, model: large.model, request_id: 'fresh-pair' });
+  assert.equal(made.status, 'created');
+  assert.equal(f.agents.get(made.sessionId).options.model, 'large');
+});
+test('retrying an agreeing capability/model pair with the same request_id is idempotent', async () => {
+  const f = fixture(), args = { title: 'Paired retry', capability: 2, model: 'test/middle', reasoning_effort: 'low', request_id: 'paired-retry' };
+  const first = await f.service.createSession(f.a, args);
+  const again = await f.service.createSession(f.a, { model: args.model, reasoning_effort: args.reasoning_effort, capability: args.capability, request_id: args.request_id, title: args.title });
+  assert.equal(first.status, 'created');
+  assert.equal(again.sessionId, first.sessionId);
+  assert.equal(again.name, first.name);
+  assert.equal(f.counts().creates, 1);
+});

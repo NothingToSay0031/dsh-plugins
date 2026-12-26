@@ -54,8 +54,7 @@ export const inputs = {
   collab_history: z.object({ before: string.max(200).optional(), cursor: string.max(200).optional(), after: string.max(200).optional(), limit: z.number().int().min(1).max(50).optional(), thread_id: string.max(200).optional(), peer_session_id: string.max(200).optional(), message_id: string.max(200).optional() }).strict(),
   // `include_efforts` is accepted but no longer advertised: allowed efforts are always listed.
   collab_models: z.object({ include_efforts: z.boolean().optional(), include_presets: z.boolean().optional() }).strict(),
-  collab_create_session: z.object({ workspace_id: string.optional(), title: string.max(100), capability: z.number().int().min(1).optional(), model: string.max(300).optional(), reasoning_effort: string.max(100).optional(), request_id: string.max(160), prompt: string.max(16000).optional(), agent_preset: string.max(100).optional() }).strict()
-    .refine(value => !(value.capability !== undefined && value.model !== undefined), 'Choose capability or model, not both'),
+  collab_create_session: z.object({ workspace_id: string.optional(), title: string.max(100), capability: z.number().int().min(1).optional(), model: string.max(300).optional(), reasoning_effort: string.max(100).optional(), request_id: string.max(160), prompt: string.max(16000).optional(), agent_preset: string.max(100).optional() }).strict(),
   collab_archive: z.object({ session_id: string.max(200).optional(), name: string.max(100).optional() }).strict()
     .refine(value => (value.session_id === undefined) !== (value.name === undefined), 'Supply exactly one of session_id or name'),
 };

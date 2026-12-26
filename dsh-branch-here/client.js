@@ -5,14 +5,25 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
     const NS = 'local.branch-here';
     const POINTS = 'localBranchHereRewindPoints';
+    const SEQUENCE = 'fork-from-seq';
+    const sequenceToken = `/${SEQUENCE}`;
     const en = {
       action: 'Branch here',
+      sequenceAction: 'Branch at sequence',
+      sequenceDescription: 'Open a branch through the specified event, including that event.',
+      sequenceHint: 'Event sequence number, e.g. 205847',
+      sequenceInvalid: 'Enter a non-negative integer sequence number.',
+      sequenceRange: 'Choose an event from 0 to {latest}.',
+      sequenceDraft: 'Use an empty composer without attachments for this command.',
       description: 'Create and open a branch from the latest committed event. Also available as /fork-here.',
       noEvent: 'This session has no committed event to branch from.',
+      forkDenied: 'You do not have permission to branch this conversation.',
+      branchBusy: 'Another branch or retraction is in progress.',
       forkFailed: 'Could not create the session branch: {reason}',
       createdButFollowupFailed: 'The branch was created, but a follow-up step failed: {reason}',
       createdCouldNotOpen: 'The branch was created, but could not be opened. Open session {sessionId} from the sidebar. {reason}',
       unknownFailure: 'Unknown error',
+      copy: 'Copy', copied: 'Copied', copyFailed: 'Could not copy text',
       retract: 'Retract', hint: 'Archive this conversation and edit the message in a new branch.',
       question: 'Retract this message?',
       explanation: 'This conversation will be archived first. A new conversation will open just before this message, with its text ready to edit. Nothing will be sent.',
@@ -24,7 +35,7 @@ window.__ModuleLoader__.load({
       branching: 'Creating the branch and preparing your draft…',
       restoring: 'Restoring the original conversation…',
       empty: 'This message has no text to restore.',
-      unavailable: 'This message shares a turn with another input or would carry queued work into the branch. It cannot be retracted separately.',
+      unavailable: 'This message cannot be isolated from other queued input. The original conversation is unchanged.',
       history: 'Could not read the message or its branch point. Reopen the conversation and try again.',
       sending: 'Wait for the pending message to finish sending and try again.',
       queued: 'Finish or remove queued messages before retracting.',
@@ -42,12 +53,21 @@ window.__ModuleLoader__.load({
     };
     const zh = {
       action: '从此处分支',
+      sequenceAction: '从指定序号分支',
+      sequenceDescription: '从指定事件创建并打开分支，包含该事件。',
+      sequenceHint: '输入事件序号，例如 205847',
+      sequenceInvalid: '请输入非负整数作为事件序号。',
+      sequenceRange: '请输入 0 到 {latest} 之间的事件序号。',
+      sequenceDraft: '请先清空草稿和附件，再选择此命令。',
       description: '从最新已提交事件创建并打开分支会话。也可输入 /fork-here。',
       noEvent: '当前会话没有可分支的已提交事件。',
+      forkDenied: '没有权限为此会话创建分支。',
+      branchBusy: '正在创建分支或撤回消息，请稍后重试。',
       forkFailed: '创建分支会话失败：{reason}',
       createdButFollowupFailed: '分支已创建，但后续步骤失败：{reason}',
       createdCouldNotOpen: '分支已创建，但未能打开。可从侧栏打开会话 {sessionId}。{reason}',
       unknownFailure: '未知错误',
+      copy: '复制', copied: '已复制', copyFailed: '复制失败',
       retract: '撤回', hint: '归档当前会话，在新分支中编辑这条消息。',
       question: '撤回这条消息？',
       explanation: '先归档当前会话，再从发送这条消息前的位置新建会话。原文会放回输入框，不会自动发送。',
@@ -59,7 +79,7 @@ window.__ModuleLoader__.load({
       branching: '正在新建会话并恢复草稿…',
       restoring: '正在恢复原会话…',
       empty: '这条消息没有可恢复的文字。',
-      unavailable: '这条消息与其他输入共用一轮，或分支会带入排队中的消息，暂时无法单独撤回。',
+      unavailable: '无法将这条消息与其他排队输入安全分开，原会话已保留。',
       history: '暂时无法读取消息或分支位置，请重新打开会话后再试。',
       sending: '有消息正在发送，请等发送完成后再试。',
       queued: '请先处理排队中的消息，再尝试撤回。',
@@ -89,6 +109,23 @@ window.__ModuleLoader__.load({
       .branch-here-retract:focus-visible, .branch-here-dialog button:focus-visible {
         outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px;
       }
+      .branch-here-steering-row { display:flex; flex-direction:column; align-items:flex-end; min-width:0; }
+      .branch-here-steering-actions {
+        display:flex; align-items:center; gap:4px; min-height:28px; color:var(--dsw-alias-label-tertiary);
+        opacity:0; transition:opacity 120ms ease;
+      }
+      .branch-here-steering-row:hover .branch-here-steering-actions,
+      .branch-here-steering-row:focus-within .branch-here-steering-actions { opacity:1; }
+      @media (hover:none) { .branch-here-steering-actions { opacity:1; } }
+      .branch-here-steering-action {
+        display:inline-flex; align-items:center; justify-content:center; flex:none; box-sizing:border-box;
+        width:28px; height:28px; padding:6px; border:none; border-radius:var(--dsw-radius-sm);
+        color:var(--dsw-alias-label-tertiary); background:transparent; cursor:pointer;
+      }
+      .branch-here-steering-action:hover { color:var(--dsw-alias-label-secondary); background:var(--dsw-alias-interactive-bg-hover); }
+      .branch-here-steering-action:focus-visible { outline:2px solid var(--dsw-alias-brand-primary); outline-offset:2px; }
+      .branch-here-steering-action svg { width:15px; height:15px; }
+      .branch-here-steering-time { margin-right:2px; font-size:12px; line-height:20px; color:var(--dsw-alias-label-tertiary); }
       .branch-here-tip {
         display:inline-flex; align-items:safe center; position:fixed; z-index:100; width:max-content;
         box-sizing:border-box; max-width:min(50vw, calc(100vw - 24px)); max-height:calc(100vh - 24px);
@@ -200,6 +237,87 @@ window.__ModuleLoader__.load({
       show && h(Tooltip, { anchor, label, useTheme }));
     }
 
+    function steeringContent(content) {
+      const text = [];
+      const attachments = [];
+      const extraBlocks = [];
+      for (const block of content ?? []) {
+        if (block?.type === 'text' && typeof block.text === 'string') text.push(block.text);
+        else if (block?.type === 'image' && block.attachment !== undefined) {
+          attachments.push({ type: 'image', image: { attachment: block.attachment } });
+        } else if (block?.type === 'file' && block.attachment !== undefined) {
+          attachments.push({ type: 'file', file: block.attachment });
+        } else if (block !== undefined) extraBlocks.push(block);
+      }
+      return { text: text.join(''), attachments, extraBlocks };
+    }
+
+    function SteeringCopyButton({ text, useTheme, t }) {
+      const anchor = React.useRef(null);
+      const [feedback, setFeedback] = React.useState(null);
+      const [show, setShow] = React.useState(false);
+      React.useEffect(() => {
+        if (!feedback) return;
+        const timer = setTimeout(() => setFeedback(null), 1600);
+        return () => clearTimeout(timer);
+      }, [feedback]);
+      const copy = async () => {
+        try {
+          await navigator.clipboard.writeText(text);
+          setFeedback('copied');
+        } catch { setFeedback('copyFailed'); }
+      };
+      const label = t(feedback ?? 'copy');
+      return h(React.Fragment, null, h('button', {
+        ref: anchor, type: 'button', className: 'branch-here-steering-action', 'aria-label': label,
+        onPointerEnter: e => { if (e.pointerType !== 'touch') setShow(true); },
+        onPointerLeave: () => setShow(false), onBlur: () => setShow(false),
+        onFocus: e => { if (e.currentTarget.matches(':focus-visible')) setShow(true); },
+        onClick: () => { void copy(); },
+      }, h('svg', {
+        viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8,
+        strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+      }, feedback === 'copied' ? h('path', { d: 'm5 12 4 4L19 6' }) : h(React.Fragment, null,
+        h('rect', { x: 8, y: 8, width: 11, height: 11, rx: 2 }),
+        h('path', { d: 'M5 16V6a2 2 0 0 1 2-2h10' }),
+      ))), (show || feedback) && h(Tooltip, { anchor, label, useTheme }));
+    }
+
+    function SteeringMessageView({ node, renderFactorySlot, loadImage, sessionId, useSessions, useAccess,
+      useTheme, requestRewind, t }) {
+      const data = node.data ?? {};
+      const messageId = data.messageId;
+      const content = steeringContent(data.content);
+      const canRetract = messageId !== undefined;
+      const time = Number.isFinite(data.time)
+        ? new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(data.time))
+        : null;
+      return h('div', {
+        className: 'branch-here-steering-row',
+        'data-chat-steering-batch': data.batchStart === true ? 'start' : undefined,
+      },
+        renderFactorySlot('conversation.chat.user.content', {
+          content: {
+            ...content,
+            ...(Array.isArray(data.referenceLabels) ? { referenceLabels: data.referenceLabels } : {}),
+          },
+          loadImage,
+          facts: {
+            ...(Array.isArray(data.referenceLabels) ? { sessionLabels: data.referenceLabels } : {}),
+            ...(Array.isArray(data.skillNames) ? { skillNames: data.skillNames } : {}),
+          },
+          interactive: true,
+        }),
+        h('div', { className: 'branch-here-steering-actions' },
+          time && h('span', { className: 'branch-here-steering-time' }, time),
+          content.text && h(SteeringCopyButton, { text: content.text, useTheme, t }),
+          canRetract && h(RetractButton, {
+            sessionId, messageId, useSessions, useAccess, useTheme, requestRewind, t,
+          }),
+        ),
+      );
+    }
+
     function Dialog({ state, onClose, onConfirm, Portal, t }) {
       const panel = React.useRef(null);
       const initial = React.useRef(null);
@@ -295,12 +413,15 @@ window.__ModuleLoader__.load({
 
     async function cutFor(ctx, binding, seq, signal) {
       const point = binding.session.projections.faceOf(POINTS).getSnapshot()?.find(([at]) => at === seq);
-      if (point) return point[1];
-      // A conversation that was already open may predate the projection registration.
+      if (point && point[1] !== null) return point[1];
+      // An open tab can still have a pre-reload projection that marked all
+      // follow-ups unsafe. Recheck only missing or refused cuts with the Host.
       const result = await ctx.remote.session.projections({ sessionId: binding.sessionId }, signal);
       if (result.ok && result.value?.kind === 'sequenced') {
-        return result.value.values[POINTS]?.find(([at]) => at === seq)?.[1];
+        const current = result.value.values[POINTS]?.find(([at]) => at === seq);
+        if (current) return current[1];
       }
+      return point?.[1];
     }
 
     function freshOptions(ctx, binding) {
@@ -378,7 +499,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['commandUi', 'sessions', 'uiWorkspace', 'conversation', 'remoteAccess', 'locale',
+      inject: ['commandUi', 'inputTriggers', 'sessions', 'uiWorkspace', 'conversation', 'remoteAccess', 'locale',
         'slots', 'theme', 'workspaces', 'layout', 'remote', 'remote.session'],
       apply(ctx) {
         const t = ctx.locale.bind(NS);
@@ -527,6 +648,14 @@ window.__ModuleLoader__.load({
           name: actions, id: 'branch-here.retract', order: 90, locale: NS,
           inject: sessionId => ({ requestRewind: id => requestRewind(sessionId, id) }),
         }, RetractButton)), 'branch-here: sent message action');
+        const nodes = 'conversation.chat.node';
+        ctx.effect(() => ctx.slots.inject(nodes, () => ctx.slots.register({
+          // A keyed slot renders the lowest priority. The built-in row uses 0.
+          name: nodes, key: 'steering', priority: -10, locale: NS,
+          inject: sessionId => ({
+            requestRewind: id => requestRewind(sessionId, id),
+          }),
+        }, SteeringMessageView)), 'branch-here: steering message action');
         const overlay = 'shell.overlay';
         ctx.effect(() => ctx.slots.inject(overlay, () => ctx.slots.register({
           name: overlay, id: 'branch-here.confirm', locale: NS,
@@ -541,60 +670,118 @@ window.__ModuleLoader__.load({
           } }),
         }, Composer)), 'branch-here: focus restored draft');
 
-        async function branch(session) {
-          const sessionId = session.sessionId;
-          if (pending.has(sessionId)) return;
-          if (!ctx.remoteAccess.source('session', sessionId, 'session/fork').getSnapshot()) return;
+        const available = ({ sessionId }) => ctx.remoteAccess.source('session', sessionId, 'session/fork').getSnapshot();
+        const failure = text => ({ kind: 'error', text });
+        async function branch(sessionId, selectedSeq) {
+          if (lifetime.signal.aborted) return failure(t('changed'));
+          if (pending.has(sessionId)) return failure(t('branchBusy'));
+          if (!available({ sessionId })) return failure(t('forkDenied'));
+          const binding = ctx.sessions.binding(sessionId);
+          if (!binding) return failure(t('changed'));
+          const latest = latestCommittedSeq(binding);
+          if (latest < 0) return failure(t('noEvent'));
+          const atSeq = selectedSeq ?? latest;
+          if (atSeq > latest) return failure(t('sequenceRange', { latest }));
+          const navigation = AbortSignal.any([lifetime.signal, ctx.layout.beginNavigation()]);
           pending.add(sessionId);
-
           let createdId;
           try {
-            const binding = ctx.sessions.binding(sessionId);
-            if (binding === undefined) throw new Error(t('noEvent'));
-            const atSeq = latestCommittedSeq(binding);
-            if (atSeq < 0) throw new Error(t('noEvent'));
-
-            const childId = await ctx.uiWorkspace.forkSession(
-              sessionId,
-              id => { createdId = id; },
-              { allowMigration: false, atSeq },
-            );
-            createdId = childId;
-            ctx.uiWorkspace.openSession(childId);
-          } catch (error) {
-            const reason = errorReason(error, t);
-            if (createdId !== undefined) {
-              let opened = false;
+            let warning;
+            try {
+              const id = await ctx.uiWorkspace.forkSession(sessionId, child => { createdId = child; },
+                { allowMigration: false, atSeq });
+              createdId = id ?? createdId;
+            } catch (error) {
+              if (!createdId) return failure(t('forkFailed', { reason: errorReason(error, t) }));
+              warning = t('createdButFollowupFailed', { reason: errorReason(error, t) });
+            }
+            if (!createdId || createdId === sessionId) return failure(t('forkFailed', { reason: t('unknownFailure') }));
+            // A created child must not be duplicated by a retry after a rename
+            // or navigation failure. Only navigate if the user has stayed here.
+            if (!navigation.aborted) {
               try {
                 ctx.uiWorkspace.openSession(createdId);
-                opened = true;
-              } catch (openError) {
-                ctx.logger.warn('branch-here: created branch could not be opened');
-                ctx.logger.warn(openError);
+                if (warning) report(ctx, createdId, 'error', warning);
+              } catch (error) {
+                report(ctx, sessionId, 'error', t('createdCouldNotOpen', {
+                  sessionId: createdId, reason: errorReason(error, t),
+                }));
               }
-              if (opened) {
-                report(ctx, createdId, 'error', t('createdButFollowupFailed', { reason }));
-              } else {
-                report(ctx, sessionId, 'error', t('createdCouldNotOpen', { sessionId: createdId, reason }));
-              }
-            } else {
-              report(ctx, sessionId, 'error', t('forkFailed', { reason }));
             }
-            ctx.logger.warn('branch-here: session fork failed');
-            ctx.logger.warn(error);
+            return { kind: 'success' };
           } finally {
             pending.delete(sessionId);
           }
         }
+
+        // The native composer awaits this exact claim. No Host command, chat
+        // lifecycle row or command/executed notification sits between it and fork.
+        function sequenceClaim({ sessionId }) {
+          const binding = ctx.sessions.binding(sessionId);
+          return {
+            name: SEQUENCE, token: `${sequenceToken} `, hint: t('sequenceHint'),
+            async submit(args, _scope, attachments = []) {
+              const source = ctx.sessions.binding(sessionId);
+              if (!source || source !== binding || lifetime.signal.aborted) return failure(t('changed'));
+              const input = ctx.conversation.input.for(source.ctx).state.getSnapshot();
+              if (attachments.length || input.attachmentIds.length) return failure(t('sequenceDraft'));
+              const value = args.trim();
+              if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) return failure(t('sequenceInvalid'));
+              return branch(sessionId, Number(value));
+            },
+          };
+        }
+
+        function beginSequence(session) {
+          const binding = ctx.sessions.binding(session.sessionId);
+          if (!binding) return;
+          const input = ctx.conversation.input.for(binding.ctx);
+          // Enter can run inside a Lexical update. Wait for the menu's token
+          // removal and submission adjudication to commit before reading draftRev.
+          const begin = () => {
+            if (lifetime.signal.aborted || ctx.sessions.binding(session.sessionId) !== binding) return;
+            const state = input.state.getSnapshot();
+            if (state.claim?.name === SEQUENCE) return;
+            if (state.draft.trim() || state.attachmentIds.length) return input.notify('error', t('sequenceDraft'));
+            if (!input.beginCommand(sequenceClaim(session), { start: 0, end: 0, draftRev: state.draftRev })) {
+              return input.notify('error', t('changed'));
+            }
+            input.focus();
+          };
+          setTimeout(begin, 0);
+        }
+
+        // commandUi owns the single menu row. The second source contributes
+        // no rows and handles only typed arguments and restored command chips.
+        ctx.effect(() => ctx.inputTriggers.registerSource({
+          trigger: '/', name: 'branch-here.sequence', showGroupTitle: false,
+          candidates: async () => [], onPick: () => undefined,
+          matchSpace: (session, token) => token === sequenceToken ? { claim: sequenceClaim(session) } : undefined,
+          matchClaim: async (session, token) => token === sequenceToken ? sequenceClaim(session) : undefined,
+          async matchEnter(session, line, signal, envelope) {
+            if (line.trim().split(/\s+/, 1)[0] !== sequenceToken) return;
+            signal.throwIfAborted();
+            if (envelope.attachments) throw new Error(t('sequenceDraft'));
+            return { claim: sequenceClaim(session) };
+          },
+        }), 'branch-here: sequence input');
 
         ctx.effect(() => ctx.commandUi.register({
           name: 'fork-here',
           label: () => t('action'),
           description: () => t('description'),
           icon: BranchIcon,
-          available: session => ctx.remoteAccess.source('session', session.sessionId, 'session/fork').getSnapshot(),
-          ui: { kind: 'action', run: session => { void branch(session); } },
+          available,
+          ui: { kind: 'action', run: async ({ sessionId }) => {
+            if (pending.has(sessionId)) return;
+            const result = await branch(sessionId);
+            if (result.kind === 'error') report(ctx, sessionId, 'error', result.text);
+          } },
         }), 'branch-here: composer action');
+        ctx.effect(() => ctx.commandUi.register({
+          name: SEQUENCE, label: () => t('sequenceAction'), description: () => t('sequenceDescription'),
+          icon: BranchIcon, available, ui: { kind: 'action', run: beginSequence },
+        }), 'branch-here: sequence action');
         ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'branch-here: dictionaries');
       },
     };

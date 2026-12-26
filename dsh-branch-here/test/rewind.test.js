@@ -52,6 +52,10 @@ test('ignores injected context, refuses another input in one turn, and supports 
 if (process.versions.electron && process.env.DSH_INSTALL_DIR) {
   const runtime = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'));
   const { buildForkSeed } = runtime('@deepseek-ai/dsh-session');
+  const { Context } = runtime('@deepseek-ai/cordis');
+  const { Session } = runtime('@deepseek-ai/dsh-session-store');
+  const { ArraySessionData, buildForkCreation } = runtime('@deepseek-ai/dsh-session-data');
+  const { buildSessionHeader } = runtime('@deepseek-ai/dsh-session');
   let plugin;
   globalThis.window = { __ModuleLoader__: { load(definition) {
     assert.equal(definition.id, '@local/dsh-branch-here');
@@ -70,7 +74,9 @@ if (process.versions.electron && process.env.DSH_INSTALL_DIR) {
     const workspaces = options.ungrouped ? [] : [{ workspaceId: 'ws', sessionIds: ['original'] }];
     let revokeGlobal;
     let navigation = new AbortController();
-    let branchCommand;
+    const commands = new Map();
+    let trigger;
+    let picked;
     let archived = false;
     let switched = false;
     const source = {
@@ -83,15 +89,16 @@ if (process.versions.electron && process.env.DSH_INSTALL_DIR) {
         projections: { faceOf: key => ({ getSnapshot: () => {
           if (key === 'agentPreset') return 'default';
           assert.equal(key, projection.key);
-          return options.cold ? undefined : points;
+          return options.cold ? undefined : options.cachedPoints ?? points;
         } }) },
         getSnapshot: () => ({ running: !!options.running, pendingSubmissions: options.submissions ?? [] }),
       },
     };
     const child = { sessionId: 'child', ctx: 'child', session: { getSnapshot: () => ({ openState: 'open', ...options.child }) } };
     const ctx = {
+      inputTriggers: options.inputTriggers ?? { registerSource(src) { trigger = src; return () => { trigger = undefined; }; } },
       slots: { inject: (_, setup) => setup(), register: entry => { slots.set(entry.name, entry); return () => slots.delete(entry.name); } },
-      commandUi: { register(command) { branchCommand = command; return () => { branchCommand = undefined; }; } },
+      commandUi: options.commandUi ?? { register(command) { commands.set(command.name, command); return () => commands.delete(command.name); } },
       remoteAccess: {
         source(kind, id, endpoint) {
           const resource = endpoint === 'session/create' ? ['workspace', 'ws'] : ['session', 'original'];
@@ -105,7 +112,7 @@ if (process.versions.electron && process.env.DSH_INSTALL_DIR) {
         },
       },
       effect: setup => cleanup.push(setup()),
-      locale: { register: () => () => {}, bind: () => key => key },
+      locale: options.locale ?? { register: () => () => {}, bind: () => key => key },
       logger: { warn() {} },
       layout: {
         beginNavigation() { navigation.abort(); navigation = new AbortController(); return navigation.signal; },
@@ -130,6 +137,7 @@ if (process.versions.electron && process.env.DSH_INSTALL_DIR) {
       },
       conversation: { input: {
         for: id => ({ state: { getSnapshot: () => input }, focus: () => calls.push(['focus', id]),
+          beginCommand(claim, span) { picked = claim; return span.draftRev === input.draftRev; },
           notify: (level, text) => calls.push(['notice', id, level, text]) }),
         requestDraftInitialization(binding, opts) {
           calls.push(['draft', binding.sessionId, opts]);
@@ -139,6 +147,7 @@ if (process.versions.electron && process.env.DSH_INSTALL_DIR) {
       uiWorkspace: {
         async forkSession(id, created, opts) {
           calls.push(['fork', id, opts]);
+          if (options.fork) return options.fork(id, created, opts);
           if (options.forkError) throw Error('failed');
           created('child');
           if (options.partial) throw Error('rename');
@@ -175,7 +184,9 @@ if (process.versions.electron && process.env.DSH_INSTALL_DIR) {
     const close = () => onClose(view());
     return {
       calls, view, requestRewind, confirm, close, access, focusDraft, input, workspaces, revokeGlobal,
-      switchAway: () => navigation.abort(), branch: () => branchCommand.ui.run(source),
+      switchAway: () => navigation.abort(), branch: () => commands.get('fork-here').ui.run(source),
+      commands, source, trigger, picked: () => picked,
+      submit: args => trigger.matchSpace(source, '/fork-from-seq').claim.submit(args, source.ctx, []),
       dispose: () => cleanup.reverse().forEach(off => off()),
     };
   }
@@ -199,12 +210,143 @@ if (process.versions.electron && process.env.DSH_INSTALL_DIR) {
     assert(!JSON.stringify(seed).includes('第二条'));
   });
 
+  // Execute the installed menu and trigger controllers without mounting UI.
+  // Only the snapshot container, editor boundary and remote transport are local.
+  function clientModule(name) {
+    let definition;
+    window.__ModuleLoader__.load = value => { definition = value; };
+    runtime(`@deepseek-ai/dsh-client-${name}/client`);
+    return definition.factory(key => {
+      if (key.endsWith('ui-primitives/client')) return {};
+      if (key.endsWith('dsh-client-store')) return { createSnapshotStore: value => ({
+        getSnapshot: () => value, set: next => { value = next; }, subscribe: () => () => {},
+      }) };
+      return runtime(key);
+    });
+  }
+  const { CommandUiRuntime } = clientModule('ui-commands');
+  const { InputTriggerController } = clientModule('ui-input-trigger');
+
+  test('desktop menu and pasted command create an actual child through event 205847', async () => {
+    const sources = [];
+    const inputTriggers = { registerSource(src) { sources.push(src); return () => sources.splice(sources.indexOf(src), 1); } };
+    const ctx = new Context();
+    const actx = { bail(_scope, event, request) {
+      assert.equal(event, 'slash/input-consume-token');
+      assert.equal(request.guard.kind, 'span');
+      queueMicrotask(() => { f.input.draft = ''; f.input.draftRev++; });
+      return true;
+    } };
+    const locale = { bind: () => key => key, register: () => () => {} };
+    const sessions = { subagentAddress() {}, binding: () => binding, scope: () => actx,
+      using: async (_id, _opts, fn) => fn({ binding }) };
+    const binding = { session: { getSnapshot: () => ({ openState: 'open' }) } };
+    for (const [key, service] of Object.entries({ sessions, inputTriggers, locale,
+      remote: { $on() {}, commands: { list: async () => ({ ok: true, value: [] }) } },
+    })) ctx.provide(key, service);
+    const commandUi = new CommandUiRuntime(ctx);
+    const log = Array.from({ length: 205850 }, (_, seq) => ({ type: 'model/selection', seq, time: seq, data: { model: 'test' } }));
+    const parent = new ArraySessionData({ header: buildSessionHeader('original'), events: log, inheritedEventCount: 0 });
+    const children = [];
+    const f = fixture({ commandUi, inputTriggers, locale, input: { draft: '/fork' }, async fork(id, created, { atSeq }) {
+      const { header, options } = buildForkCreation(parent, `child-${children.length}`, { at: atSeq, meta: { parentSession: id } });
+      const data = new ArraySessionData({ header, events: options.seed, inheritedEventCount: options.inheritedEventCount });
+      const session = Session.fromData(data, { mode: 'create' });
+      children.push(session);
+      created(session.id);
+      return session.id;
+    } });
+    f.source.eventSource.getSnapshot = () => ({ entries: [{ type: 'event', event: log.at(-1) }] });
+    const controller = new InputTriggerController({ actx, sessionId: 'original', roster: {
+      all: () => sources, sources: trigger => sources.filter(src => src.trigger === trigger),
+    } });
+    try {
+      controller.track('/fork', 5, { tier: 'plain' }, 0);
+      await new Promise(resolve => setImmediate(resolve));
+      const rows = controller.menu.getSnapshot().groups.find(group => group.source === 'command').items;
+      const selected = rows.findIndex(row => row.name === 'fork-from-seq');
+      assert(selected >= 0);
+      assert.equal(rows[selected].icon, rows.find(row => row.name === 'fork-here').icon);
+      assert.equal(rows[selected].label, 'sequenceAction');
+      controller.pick('command', selected);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const claim = f.picked();
+      assert.equal(claim.token, '/fork-from-seq ');
+      assert.equal((await claim.submit('205847', actx, [])).kind, 'success');
+      assert.equal(children[0].inheritedEventCount, 205848);
+      assert.equal((await children[0].readEvents(205847, 205849))[1].type, 'session/end-seed');
+      const pasted = await controller.adjudicate('/fork-from-seq 0', new AbortController().signal, { attachments: 0 });
+      assert.equal((await pasted.claim.submit('0', actx, [])).kind, 'success');
+      assert.equal(children[1].inheritedEventCount, 1);
+      assert.equal(parent.seq, 205850);
+      assert.deepEqual(f.calls.filter(c => c[0] === 'open'), [['open', 'child-0'], ['open', 'child-1']]);
+    } finally { controller.dispose(); f.dispose(); }
+  });
+
+  test('steering retracts before enqueue, keeping prior work without replaying the follow-up', async () => {
+    const step = { turn: 1, step: 1 };
+    const rows = [...history.slice(0, 4), ['step/start', step],
+      ['assistant/message', { ...step, message: { id: 'a', role: 'assistant', content: [{ type: 'text', text: 'working' }] } }, 'append'],
+      ['agent/inbox/spliced', { ...enqueue(second)[1], target: 'next-step' }], ['step/end', step],
+      ['agent/inbox/spliced', { ...claim[1], target: 'next-step' }], human(second)];
+    const f = fixture({ rows, running: true, cachedPoints: [[3, -1], [9, null]] });
+    await f.requestRewind('two');
+    assert.equal(f.view()?.stage, 'question');
+    assert.deepEqual(f.calls, []);
+    await f.confirm();
+    assert.deepEqual(f.calls[1], ['fork', 'original', { atSeq: 5, allowMigration: false }]);
+    const seed = buildForkSeed(events(rows), f.calls[1][2].atSeq);
+    assert.equal(seed.at(-1).type, 'turn/end');
+    assert.equal(seed[5].type, 'assistant/message');
+    assert.equal(seed.reduce(projection.apply, projection.init()).pending, 0);
+    assert(!JSON.stringify(seed).includes('第二条'));
+    assert.equal(f.calls[2][2].prompt, '第二条\n尾行  ');
+  });
+
   test('ordinary /fork-here branches at the latest durable event without archiving or asking', async () => {
     const f = fixture();
     f.branch(); f.branch();
     await Promise.resolve();
     assert.deepEqual(f.calls, [['fork', 'original', { atSeq: 10, allowMigration: false }], ['open', 'child']]);
     assert.equal(f.view(), null);
+  });
+
+  test('sequence input rejects invalid coordinates, conflicts and attachments before forking', async () => {
+    const f = fixture();
+    for (const text of ['', ' ', '-1', '-0', '+1', '0x1', '2e0', '2.5', '3 4', '11', '99999999999999999999']) {
+      assert.equal((await f.submit(text)).kind, 'error', text);
+    }
+    assert.equal(await f.trigger.matchEnter(f.source, '/fork-from-sequences 0'), undefined);
+    assert.equal(f.trigger.matchSpace(f.source, '/fork-here'), undefined);
+    f.input.attachmentIds.push('test');
+    assert.equal((await f.submit('4')).kind, 'error');
+    assert.deepEqual(f.calls, []);
+    f.input.attachmentIds.pop();
+    const restored = await f.trigger.matchClaim(f.source, '/fork-from-seq');
+    assert.equal((await restored.submit(' 00010 ', f.source.ctx, [])).kind, 'success');
+    assert.deepEqual(f.calls, [['fork', 'original', { atSeq: 10, allowMigration: false }], ['open', 'child']]);
+  });
+
+  test('the submit result waits for creation and propagates failures for correction', async () => {
+    const gate = Promise.withResolvers();
+    const f = fixture({ fork: () => gate.promise });
+    const pending = f.submit('4');
+    assert.equal((await f.submit('4')).kind, 'error');
+    assert.deepEqual(f.calls.map(c => c[0]), ['fork']);
+    gate.reject(Error('failed'));
+    assert.deepEqual(await pending, { kind: 'error', text: 'forkFailed' });
+    const partial = fixture({ partial: true });
+    assert.equal((await partial.submit('3')).kind, 'success');
+    assert.deepEqual(partial.calls.map(c => c[0]), ['fork', 'open', 'notice']);
+  });
+
+  test('denied access or navigation never opens the wrong branch', async () => {
+    const denied = fixture({ denied: ['session/fork'] });
+    assert.deepEqual(await denied.submit('4'), { kind: 'error', text: 'forkDenied' });
+    assert.deepEqual(denied.calls, []);
+    const f = fixture({ switchDuringFork: true });
+    await f.submit('4');
+    assert.deepEqual(f.calls.map(c => c[0]), ['fork']);
   });
 
   test('cancel, stale confirmation, navigation and teardown leave the source untouched', async () => {

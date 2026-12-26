@@ -596,9 +596,18 @@ export class Collaboration {
       if (!Number.isInteger(input.capability) || input.capability < 1) fail('INVALID_INPUT', 'capability must be a positive integer starting at 1');
       candidate = settings.candidates[input.capability - 1];
       if (!candidate) fail('CAPABILITY_UNAVAILABLE', `capability must be between 1 and ${settings.candidates.length}; omit it to use the default candidate.`);
-    } else if (input.model !== undefined) {
-      candidate = await this.namedCandidate(settings.candidates, input.model, signal);
-    } else {
+    }
+    if (input.model !== undefined) {
+      const wanted = text(input.model, 'model', 300).trim();
+      const named = await this.namedCandidate(settings.candidates, wanted, signal);
+      // Both fields are optional aliases for the same user-ordered candidate. Accept the
+      // redundancy only when they agree, so a stale rank can never silently choose another model.
+      if (candidate !== undefined && routeKey(candidate) !== routeKey(named)) {
+        fail('INVALID_INPUT', `capability ${input.capability} selects ${candidate.provider}/${candidate.model}, but model "${wanted}" selects ${named.provider}/${named.model}. Pass a matching capability and model, or omit one of them.`);
+      }
+      candidate ??= named;
+    }
+    if (candidate === undefined) {
       if (settings.default === null) fail('SETUP_REQUIRED', 'Choose a default candidate model in the collaboration sidebar page first.');
       candidate = settings.candidates.find(route => routeKey(route) === routeKey(settings.default));
       if (!candidate) fail('SETUP_REQUIRED', 'The configured default model is not a candidate. Reload the collaboration sidebar page.');
@@ -1039,7 +1048,6 @@ export class Collaboration {
   }
   async createSession(agent, input, signal) {
     this.assertLive(agent); text(input.title, 'title', 100);
-    if (input.model !== undefined && input.capability !== undefined) fail('INVALID_INPUT', 'Choose capability or model, not both');
     if (input.model !== undefined) text(input.model, 'model', 300);
     if (input.capability !== undefined) validateCapability(input.capability);
     const id = keyOf(agent.id, 'create', input.request_id), fingerprint = hash(input);
